@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Veloce
+GenericName=RPM Package Manager
+Comment=Fast, GNOME-native DNF5 package manager for Fedora
+Exec=veloce
+Icon=io.github.veloce.App
+Terminal=false
+Type=Application
+Categories=System;PackageManager;GTK;
+Keywords=rpm;dnf;dnf5;package;software;update;
+StartupNotify=true

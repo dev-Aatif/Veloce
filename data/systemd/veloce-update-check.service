@@ -1,0 +1,6 @@
+[Unit]
+Description=Check for available Fedora RPM updates (Veloce)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/veloce-check-updates

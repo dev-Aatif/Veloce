@@ -1,0 +1,21 @@
+[package]
+name = "veloce"
+version = "0.1.0"
+edition = "2024"
+description = "A clean, GNOME-native GTK4/Libadwaita package manager for Fedora DNF5"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/dev-Aatif/Veloce"
+homepage = "https://github.com/dev-Aatif/Veloce"
+
+[dependencies]
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "process", "io-util", "net", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures-util = "0.3"
+async-channel = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

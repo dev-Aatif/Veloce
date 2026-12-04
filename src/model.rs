@@ -1,0 +1,1001 @@
+use serde::de::{self, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+
+/// User preferences persisted to `${XDG_CONFIG_HOME:-~/.config}/veloce/settings.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AppSettings {
+    pub user_installed_only: bool,
+    pub include_low_level_search: bool,
+    pub queue_mode: bool,
+    pub default_allow_erasing: bool,
+    pub check_app_updates_on_startup: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            user_installed_only: true,
+            include_low_level_search: false,
+            queue_mode: false,
+            default_allow_erasing: false,
+            check_app_updates_on_startup: true,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn config_path() -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        Some(base.join("veloce").join("settings.json"))
+    }
+
+    pub fn load() -> Self {
+        let Some(path) = Self::config_path() else {
+            return Self::default();
+        };
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let Some(path) = Self::config_path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+}
+
+fn de_string_or_default<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct StringOrScalarVisitor;
+
+    impl<'de> Visitor<'de> for StringOrScalarVisitor {
+        type Value = String;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a string, integer, boolean, or null")
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(String::new())
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(String::new())
+        }
+
+        fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            d.deserialize_any(self)
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(v.to_string())
+        }
+
+        fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(v.to_string())
+        }
+
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(v.to_string())
+        }
+
+        fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(v.to_string())
+        }
+    }
+
+    deserializer.deserialize_any(StringOrScalarVisitor)
+}
+
+fn de_u64_or_default<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct U64OrNullVisitor;
+
+    impl<'de> Visitor<'de> for U64OrNullVisitor {
+        type Value = u64;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a non-negative integer or null")
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(0)
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(0)
+        }
+
+        fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            d.deserialize_any(self)
+        }
+
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(v.max(0) as u64)
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(v.trim().parse::<u64>().unwrap_or(0))
+        }
+    }
+
+    deserializer.deserialize_any(U64OrNullVisitor)
+}
+
+fn de_bool_or_default<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct BoolOrNullVisitor;
+
+    impl<'de> Visitor<'de> for BoolOrNullVisitor {
+        type Value = bool;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a boolean or null")
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+
+        fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            d.deserialize_any(self)
+        }
+
+        fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(v != 0)
+        }
+
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(v != 0)
+        }
+    }
+
+    deserializer.deserialize_any(BoolOrNullVisitor)
+}
+
+fn de_vec_string_or_default<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct VecStringOrNullVisitor;
+
+    impl<'de> Visitor<'de> for VecStringOrNullVisitor {
+        type Value = Vec<String>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a string array or null")
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            d.deserialize_any(self)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(elem) = seq.next_element::<Option<String>>()? {
+                if let Some(s) = elem {
+                    items.push(s);
+                }
+            }
+            Ok(items)
+        }
+    }
+
+    deserializer.deserialize_any(VecStringOrNullVisitor)
+}
+
+/// Core package representation parsed from `dnf5daemon` (`list` or `list_fd` JSON stream).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Package {
+    pub name: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub epoch: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub version: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub release: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub arch: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub evr: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub nevra: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub full_nevra: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub repo_id: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub from_repo_id: String,
+    #[serde(default, deserialize_with = "de_bool_or_default")]
+    pub is_installed: bool,
+    #[serde(default, deserialize_with = "de_u64_or_default")]
+    pub install_size: u64,
+    #[serde(default, deserialize_with = "de_u64_or_default")]
+    pub download_size: u64,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub summary: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub description: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub url: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub license: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub reason: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub vendor: String,
+    #[serde(default, deserialize_with = "de_string_or_default")]
+    pub group: String,
+    #[serde(default, deserialize_with = "de_vec_string_or_default")]
+    pub requires: Vec<String>,
+    #[serde(default, deserialize_with = "de_vec_string_or_default")]
+    pub provides: Vec<String>,
+    #[serde(default, deserialize_with = "de_vec_string_or_default")]
+    pub files: Vec<String>,
+}
+
+impl Package {
+    /// Returns the human-friendly repository badge label (e.g., `copr:timlau:yumex-ng` -> `COPR · timlau/yumex-ng`).
+    pub fn repo_badge(&self) -> String {
+        let raw = if self.is_installed && !self.from_repo_id.is_empty() {
+            &self.from_repo_id
+        } else if !self.repo_id.is_empty() {
+            &self.repo_id
+        } else {
+            return "unknown".to_string();
+        };
+
+        if let Some(slug) = copr_slug_from_repo_id(raw) {
+            return format!("COPR · {slug}");
+        }
+        raw.to_string()
+    }
+
+    /// Best display version string (`version-release` or `evr`).
+    pub fn display_version(&self) -> String {
+        if !self.version.is_empty() && !self.release.is_empty() {
+            format!("{}-{}", self.version, self.release)
+        } else if !self.evr.is_empty() {
+            self.evr.clone()
+        } else {
+            String::new()
+        }
+    }
+
+    /// True if this package was explicitly installed by the user (`reason == "user"`).
+    pub fn is_user_installed(&self) -> bool {
+        self.is_installed && self.reason.eq_ignore_ascii_case("user")
+    }
+}
+
+/// Formats an architecture-qualified DNF5 package specification when `arch` is present.
+pub fn package_spec(name: &str, arch: &str) -> String {
+    if arch.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}.{arch}")
+    }
+}
+
+/// Extracts `owner/project` from a Fedora COPR repo ID (with or without leading `@`).
+pub fn copr_slug_from_repo_id(repo_id: &str) -> Option<String> {
+    let normalized = repo_id.strip_prefix('@').unwrap_or(repo_id);
+    let rest = normalized.strip_prefix("copr:copr.fedorainfracloud.org:")?;
+    let mut parts = rest.split(':');
+    let owner = parts.next()?;
+    let project = parts.next()?;
+    if owner.is_empty() || project.is_empty() {
+        return None;
+    }
+    Some(format!("{owner}/{project}"))
+}
+
+/// Validates a COPR `owner/project` slug (supporting `@group/project`), rejecting leading dashes.
+pub fn is_valid_copr_slug(slug: &str) -> bool {
+    let mut parts = slug.split('/');
+    let Some(owner) = parts.next() else {
+        return false;
+    };
+    let Some(project) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() || owner.is_empty() || project.is_empty() {
+        return false;
+    }
+    let valid_part = |s: &str| {
+        let mut chars = s.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        first.is_ascii_alphanumeric()
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    let owner_body = owner.strip_prefix('@').unwrap_or(owner);
+    !owner_body.is_empty() && valid_part(owner_body) && valid_part(project)
+}
+
+/// Case-insensitive ASCII substring search without allocating a lowercased copy.
+pub fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// Repository metadata from `org.rpm.dnf.v0.rpm.Repo.list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoInfo {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub is_copr: bool,
+}
+
+impl RepoInfo {
+    pub fn from_id(id: String, name: String, enabled: bool) -> Self {
+        let is_copr = id.starts_with("copr:");
+        Self {
+            id,
+            name,
+            enabled,
+            is_copr,
+        }
+    }
+}
+
+/// Action kind for immediate or queued package operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QueueAction {
+    Install,
+    Remove,
+    Upgrade,
+}
+
+impl QueueAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Install => "Install",
+            Self::Remove => "Remove",
+            Self::Upgrade => "Upgrade",
+        }
+    }
+}
+
+/// Staged transaction queue keyed by `(package_name, arch)` so multi-arch packages remain distinct
+/// and conflicting actions on the same package replace each other cleanly.
+#[derive(Debug, Default, Clone)]
+pub struct PendingQueue {
+    items: BTreeMap<(String, String), QueueAction>,
+}
+
+impl PendingQueue {
+    pub fn toggle(&mut self, pkg_name: &str, arch: &str, action: QueueAction) -> bool {
+        let key = (pkg_name.to_string(), arch.to_string());
+        if self.items.get(&key) == Some(&action) {
+            self.items.remove(&key);
+            false
+        } else {
+            self.items.insert(key, action);
+            true
+        }
+    }
+
+    pub fn remove(&mut self, pkg_name: &str, arch: &str) -> bool {
+        self.items
+            .remove(&(pkg_name.to_string(), arch.to_string()))
+            .is_some()
+    }
+
+    pub fn get(&self, pkg_name: &str, arch: &str) -> Option<QueueAction> {
+        self.items
+            .get(&(pkg_name.to_string(), arch.to_string()))
+            .copied()
+    }
+
+    pub fn entries(&self) -> Vec<(String, String, QueueAction)> {
+        self.items
+            .iter()
+            .map(|((name, arch), action)| (name.clone(), arch.clone(), *action))
+            .collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub fn partition(&self) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let mut install = Vec::new();
+        let mut remove = Vec::new();
+        let mut upgrade = Vec::new();
+        for ((name, arch), action) in &self.items {
+            let spec = package_spec(name, arch);
+            match action {
+                QueueAction::Install => install.push(spec),
+                QueueAction::Remove => remove.push(spec),
+                QueueAction::Upgrade => upgrade.push(spec),
+            }
+        }
+        (install, remove, upgrade)
+    }
+}
+
+/// Single resolved item returned by `Goal::resolve` for the confirmation preview dialog.
+#[derive(Debug, Clone)]
+pub struct TransactionItemPreview {
+    pub name: String,
+    pub evr: String,
+    pub arch: String,
+    pub repo_id: String,
+    pub action: String,
+    pub reason: String,
+    pub install_size: u64,
+    pub download_size: u64,
+}
+
+/// Full transaction preview returned before `Goal::do_transaction` is invoked.
+#[derive(Debug, Clone)]
+pub struct TransactionPreview {
+    pub items: Vec<TransactionItemPreview>,
+    pub problems: Vec<String>,
+    pub has_errors: bool,
+    pub allow_erasing: bool,
+    pub total_download_bytes: u64,
+    pub net_install_delta_bytes: i64,
+}
+
+impl TransactionPreview {
+    pub fn from_items(
+        items: Vec<TransactionItemPreview>,
+        problems: Vec<String>,
+        resolve_code: u32,
+        allow_erasing: bool,
+    ) -> Self {
+        let mut total_download_bytes: u64 = 0;
+        let mut net_install_delta_bytes: i64 = 0;
+
+        for item in &items {
+            match item.action.as_str() {
+                "Install" | "Upgrade" | "Downgrade" | "Reinstall" => {
+                    total_download_bytes = total_download_bytes.saturating_add(item.download_size);
+                    net_install_delta_bytes += item.install_size as i64;
+                }
+                "Remove" | "Replaced" => {
+                    net_install_delta_bytes -= item.install_size as i64;
+                }
+                _ => {}
+            }
+        }
+
+        Self {
+            items,
+            problems,
+            has_errors: resolve_code >= 2,
+            allow_erasing,
+            total_download_bytes,
+            net_install_delta_bytes,
+        }
+    }
+}
+
+/// Release metadata returned when checking GitHub Releases for a newer Veloce version.
+#[derive(Debug, Clone)]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub is_newer: bool,
+    pub html_url: String,
+    pub notes: String,
+    pub download_url: Option<String>,
+    pub sha256_url: Option<String>,
+}
+
+/// Commands sent from the GTK4 UI thread to the Tokio backend worker.
+#[derive(Debug, Clone)]
+pub enum AppCommand {
+    Reconnect,
+    CheckAppUpdate {
+        silent: bool,
+    },
+    InstallAppUpdate {
+        download_url: String,
+        sha256_url: Option<String>,
+        version: String,
+    },
+    Search {
+        query: String,
+        include_low_level: bool,
+    },
+    FetchPackageDetails {
+        name: String,
+        arch: String,
+        updates_only: bool,
+        prefer_installed: bool,
+    },
+    LoadUpdates,
+    LoadInstalled,
+    LoadRepos,
+    ToggleRepo {
+        repo_id: String,
+        enable: bool,
+    },
+    AddCopr {
+        slug: String,
+    },
+    RemoveCopr {
+        slug: String,
+    },
+    PrepareTransaction {
+        install: Vec<String>,
+        remove: Vec<String>,
+        upgrade: Vec<String>,
+        allow_erasing: bool,
+    },
+    ExecutePreparedTransaction,
+    CancelTransaction,
+    ConfirmRepoKey {
+        key_id: String,
+        confirmed: bool,
+    },
+    ResetGoal,
+    RefreshMetadata,
+}
+
+/// Events emitted from the Tokio backend worker to the GTK4 UI thread.
+#[derive(Debug, Clone)]
+pub enum AppEvent {
+    BackendReady,
+    BackendDisconnected(String),
+    Busy(bool),
+    BusyStatus(Option<String>),
+    SearchResults {
+        query: String,
+        packages: Vec<Package>,
+    },
+    PackageDetails(Box<Package>),
+    PackageDetailsNotFound {
+        name: String,
+        arch: String,
+    },
+    UpdatesLoaded(Vec<Package>),
+    InstalledLoaded(Vec<Package>),
+    ReposLoaded(Vec<RepoInfo>),
+    CoprAdded(String),
+    TransactionPrepared(TransactionPreview),
+    TransactionPhaseUncancellable,
+    TransactionProgress {
+        fraction: f64,
+        status: String,
+    },
+    KeyImportRequest {
+        key_id: String,
+        user_ids: Vec<String>,
+        fingerprint: String,
+        url: String,
+    },
+    TransactionFinished {
+        rpm_applied: bool,
+        message: String,
+    },
+    AppUpdateResult {
+        silent: bool,
+        result: Result<AppUpdateInfo, String>,
+    },
+    AppUpdateFinished {
+        success: bool,
+        message: String,
+    },
+    Toast(String),
+    Error(String),
+}
+
+/// Returns `true` for low-level RPMs (-devel, -debuginfo, libraries, language bindings) that clutter
+/// default search unless the user enables "All RPMs" or searches specifically for them.
+pub fn is_low_level_rpm(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    const SUFFIXES: &[&str] = &[
+        "-devel",
+        "-static",
+        "-debuginfo",
+        "-debugsource",
+        "-doc",
+        "-docs",
+        "-libs",
+        "-common",
+        "-data",
+        "-gir",
+        "-vala",
+    ];
+    if SUFFIXES.iter().any(|s| lower.ends_with(s)) {
+        return true;
+    }
+
+    // Well-known desktop/system packages starting with `lib` that are not libraries.
+    if lower.starts_with("lib")
+        && !lower.starts_with("libre")
+        && !lower.starts_with("libvirt")
+        && !lower.starts_with("liberation")
+    {
+        return true;
+    }
+
+    const PREFIXES: &[&str] = &[
+        "python3-",
+        "perl-",
+        "rubygem-",
+        "ghc-",
+        "golang-",
+        "rust-",
+        "texlive-",
+        "nodejs-",
+        "mingw32-",
+        "mingw64-",
+    ];
+    PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+/// Returns `true` when the user's query explicitly asks for technical/library RPMs.
+pub fn is_explicit_technical_query(query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    q.contains("-devel")
+        || q.contains("-static")
+        || q.contains("-debug")
+        || q.contains("-doc")
+        || q.contains("-libs")
+        || q.contains("-common")
+        || q.contains("-data")
+        || q.contains("-gir")
+        || q.contains("-vala")
+        || q.starts_with("lib")
+        || q.starts_with("python3-")
+        || q.starts_with("perl-")
+        || q.starts_with("rubygem-")
+        || q.starts_with("ghc-")
+        || q.starts_with("golang-")
+        || q.starts_with("rust-")
+        || q.starts_with("texlive-")
+        || q.starts_with("nodejs-")
+        || q.starts_with("mingw32-")
+        || q.starts_with("mingw64-")
+        || q.contains("::")
+}
+
+/// Determines whether a package should remain visible in search results.
+pub fn should_include_in_search(pkg: &Package, query: &str, include_low_level: bool) -> bool {
+    if include_low_level || !is_low_level_rpm(&pkg.name) {
+        return true;
+    }
+    let trimmed = query.trim();
+    pkg.name.eq_ignore_ascii_case(trimmed) || is_explicit_technical_query(trimmed)
+}
+
+/// Ranks a package against a search query so real applications/CLI tools appear before libraries.
+/// Lower score = higher priority in results.
+pub fn search_rank(pkg: &Package, query: &str) -> (u8, u8, String) {
+    let q = query.trim().to_ascii_lowercase();
+    let name = pkg.name.to_ascii_lowercase();
+
+    let match_tier = if name == q {
+        0
+    } else if name.starts_with(&q) {
+        1
+    } else if name.contains(&q) {
+        2
+    } else if contains_ascii_icase(&pkg.summary, &q) {
+        3
+    } else {
+        4
+    };
+
+    // Only penalize low-level RPMs if the user didn't explicitly ask for a technical prefix/suffix.
+    let noise_tier = if !is_explicit_technical_query(&q) && is_low_level_rpm(&pkg.name) {
+        1
+    } else {
+        0
+    };
+
+    (noise_tier, match_tier, name)
+}
+
+/// Formats bytes into a concise human-readable string (e.g., `14.2 MB`).
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn format_signed_bytes(delta: i64) -> String {
+    if delta >= 0 {
+        format!("+{}", format_bytes(delta as u64))
+    } else {
+        format!("-{}", format_bytes(delta.unsigned_abs()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_pkg(name: &str, summary: &str) -> Package {
+        Package {
+            name: name.to_string(),
+            epoch: "0".into(),
+            version: "1.0.0".into(),
+            release: "1.fc42".into(),
+            arch: "x86_64".into(),
+            evr: "1.0.0-1.fc42".into(),
+            nevra: format!("{name}-1.0.0-1.fc42.x86_64"),
+            full_nevra: format!("{name}-0:1.0.0-1.fc42.x86_64"),
+            repo_id: "fedora".into(),
+            from_repo_id: String::new(),
+            is_installed: false,
+            install_size: 1_048_576,
+            download_size: 524_288,
+            summary: summary.into(),
+            description: String::new(),
+            url: String::new(),
+            license: "MIT".into(),
+            reason: "user".into(),
+            vendor: String::new(),
+            group: String::new(),
+            requires: vec![],
+            provides: vec![],
+            files: vec![],
+        }
+    }
+
+    #[test]
+    fn ranks_main_tool_above_devel_and_libs() {
+        let mut pkgs = [
+            sample_pkg("ripgrep-devel", "Development headers for ripgrep"),
+            sample_pkg("libripgrep", "Shared library"),
+            sample_pkg("ripgrep", "Fast line-oriented search tool"),
+        ];
+        pkgs.sort_by_key(|p| search_rank(p, "ripgrep"));
+        assert_eq!(pkgs[0].name, "ripgrep");
+        assert_eq!(pkgs[1].name, "ripgrep-devel");
+        assert_eq!(pkgs[2].name, "libripgrep");
+    }
+
+    #[test]
+    fn queue_toggle_and_partition() {
+        let mut q = PendingQueue::default();
+        assert!(q.toggle("btop", "x86_64", QueueAction::Install));
+        assert!(q.toggle("htop", "x86_64", QueueAction::Remove));
+        assert!(q.toggle("zlib", "i686", QueueAction::Install));
+        assert!(q.toggle("zlib", "x86_64", QueueAction::Remove));
+        assert_eq!(q.len(), 4);
+        // Conflicting action on same (name, arch) replaces the previous action
+        assert!(q.toggle("btop", "x86_64", QueueAction::Remove));
+        assert_eq!(q.get("btop", "x86_64"), Some(QueueAction::Remove));
+        // Toggling same action removes it
+        assert!(!q.toggle("btop", "x86_64", QueueAction::Remove));
+        assert_eq!(q.len(), 3);
+        assert!(q.remove("zlib", "x86_64"));
+        let (install, remove, upgrade) = q.partition();
+        assert_eq!(install, vec!["zlib.i686"]);
+        assert_eq!(remove, vec!["htop.x86_64"]);
+        assert!(upgrade.is_empty());
+    }
+
+    #[test]
+    fn low_level_and_search_visibility_rules() {
+        assert!(!is_low_level_rpm("libreoffice-writer"));
+        assert!(!is_low_level_rpm("librewolf"));
+        assert!(!is_low_level_rpm("libvirt"));
+        assert!(is_low_level_rpm("libripgrep"));
+        assert!(is_low_level_rpm("gtk4-devel"));
+        assert!(is_low_level_rpm("python3-pip"));
+
+        let lib_pkg = sample_pkg("libadwaita", "Building blocks for modern GNOME apps");
+        let devel_pkg = sample_pkg("gtk4-devel", "Development files for GTK4");
+        assert!(should_include_in_search(&lib_pkg, "libadwaita", false));
+        assert!(should_include_in_search(&devel_pkg, "gtk4-devel", false));
+        assert!(!should_include_in_search(&devel_pkg, "gtk4", false));
+        assert!(should_include_in_search(&devel_pkg, "gtk4", true));
+    }
+
+    #[test]
+    fn search_rank_honors_explicit_technical_and_summary_tiers() {
+        let mut pkgs = [
+            sample_pkg("ztool", "Provides libadwaita bindings"),
+            sample_pkg("libadwaita-devel", "Headers for libadwaita"),
+            sample_pkg("libadwaita", "GNOME adaptive widgets"),
+        ];
+        pkgs.sort_by_key(|p| search_rank(p, "libadwaita"));
+        assert_eq!(pkgs[0].name, "libadwaita");
+        assert_eq!(pkgs[1].name, "libadwaita-devel");
+        assert_eq!(pkgs[2].name, "ztool");
+    }
+
+    #[test]
+    fn validates_copr_slugs_and_repo_ids() {
+        assert!(is_valid_copr_slug("erikmn/dnf-ui"));
+        assert!(is_valid_copr_slug("elmodos/Kram"));
+        assert!(is_valid_copr_slug("@fedora-llvm-team/llvm-snapshots"));
+        assert!(!is_valid_copr_slug("@/proj"));
+        assert!(!is_valid_copr_slug("@-bad/proj"));
+        assert!(!is_valid_copr_slug("-bad/proj"));
+        assert!(!is_valid_copr_slug("bad/-proj"));
+        assert!(!is_valid_copr_slug("bad"));
+        assert!(!is_valid_copr_slug("a/b/c"));
+        assert!(!is_valid_copr_slug("foo/bar;rm -rf"));
+
+        assert_eq!(
+            copr_slug_from_repo_id("copr:copr.fedorainfracloud.org:timlau:yumex-ng").as_deref(),
+            Some("timlau/yumex-ng")
+        );
+        assert_eq!(
+            copr_slug_from_repo_id("@copr:copr.fedorainfracloud.org:erikmn:dnf-ui").as_deref(),
+            Some("erikmn/dnf-ui")
+        );
+        assert_eq!(copr_slug_from_repo_id("fedora"), None);
+    }
+
+    #[test]
+    fn formats_copr_repo_badge() {
+        let mut pkg = sample_pkg("veloce", "Package manager");
+        pkg.repo_id = "copr:copr.fedorainfracloud.org:timlau:yumex-ng".into();
+        assert_eq!(pkg.repo_badge(), "COPR · timlau/yumex-ng");
+
+        pkg.is_installed = true;
+        pkg.from_repo_id = "@copr:copr.fedorainfracloud.org:erikmn:dnf-ui".into();
+        assert_eq!(pkg.repo_badge(), "COPR · erikmn/dnf-ui");
+
+        pkg.from_repo_id.clear();
+        pkg.repo_id = "updates".into();
+        assert_eq!(pkg.repo_badge(), "updates");
+
+        pkg.repo_id.clear();
+        assert_eq!(pkg.repo_badge(), "unknown");
+    }
+
+    #[test]
+    fn deserializes_dnf5daemon_json_quirks() {
+        let raw = r#"{
+            "name": "btop",
+            "epoch": 0,
+            "version": "1.4.0",
+            "release": "1.fc43",
+            "arch": "x86_64",
+            "from_repo_id": null,
+            "is_installed": true,
+            "install_size": 2048,
+            "download_size": null,
+            "requires": null,
+            "files": ["/usr/bin/btop", null]
+        }"#;
+        let pkg: Package = serde_json::from_str(raw).expect("tolerant package parse");
+        assert_eq!(pkg.name, "btop");
+        assert_eq!(pkg.epoch, "0");
+        assert_eq!(pkg.from_repo_id, "");
+        assert!(pkg.is_installed);
+        assert_eq!(pkg.install_size, 2048);
+        assert_eq!(pkg.download_size, 0);
+        assert!(pkg.requires.is_empty());
+        assert_eq!(pkg.files, vec!["/usr/bin/btop"]);
+    }
+
+    #[test]
+    fn transaction_preview_computes_totals_and_error_threshold() {
+        let items = vec![
+            TransactionItemPreview {
+                name: "btop".into(),
+                evr: "1.4.0-1.fc43".into(),
+                arch: "x86_64".into(),
+                repo_id: "fedora".into(),
+                action: "Install".into(),
+                reason: "User".into(),
+                install_size: 2000,
+                download_size: 500,
+            },
+            TransactionItemPreview {
+                name: "htop".into(),
+                evr: "3.3.0-1.fc43".into(),
+                arch: "x86_64".into(),
+                repo_id: "@System".into(),
+                action: "Remove".into(),
+                reason: "User".into(),
+                install_size: 800,
+                download_size: 0,
+            },
+        ];
+
+        let warn_preview = TransactionPreview::from_items(items.clone(), vec![], 1, false);
+        assert!(!warn_preview.has_errors);
+        assert!(!warn_preview.allow_erasing);
+        assert_eq!(warn_preview.total_download_bytes, 500);
+        assert_eq!(warn_preview.net_install_delta_bytes, 1200);
+
+        let err_preview = TransactionPreview::from_items(items, vec!["conflict".into()], 2, true);
+        assert!(err_preview.has_errors);
+        assert!(err_preview.allow_erasing);
+    }
+
+    #[test]
+    fn app_settings_defaults_and_roundtrip() {
+        let defaults = AppSettings::default();
+        assert!(defaults.user_installed_only);
+        assert!(!defaults.include_low_level_search);
+        assert!(!defaults.queue_mode);
+        assert!(!defaults.default_allow_erasing);
+        assert!(defaults.check_app_updates_on_startup);
+
+        let custom = AppSettings {
+            user_installed_only: false,
+            include_low_level_search: true,
+            queue_mode: true,
+            default_allow_erasing: true,
+            check_app_updates_on_startup: false,
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        let parsed: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, custom);
+    }
+}

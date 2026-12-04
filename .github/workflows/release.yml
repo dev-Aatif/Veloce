@@ -1,0 +1,36 @@
+name: Release Veloce
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-fedora-tarball:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          dnf install -y rust cargo gcc pkg-config gtk4-devel libadwaita-devel tar gzip
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run tests
+        run: cargo test
+
+      - name: Package release tarball
+        run: bash scripts/package-release.sh
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/veloce-*.tar.gz
+            dist/veloce-*.tar.gz.sha256
+          generate_release_notes: true

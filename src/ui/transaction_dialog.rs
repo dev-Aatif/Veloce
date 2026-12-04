@@ -1,0 +1,135 @@
+use crate::model::{TransactionPreview, format_bytes, format_signed_bytes};
+use adw::gtk;
+use adw::prelude::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransactionDialogAction {
+    Apply,
+    RetryAllowErasing,
+    Cancel,
+}
+
+pub fn show_transaction_preview_dialog(
+    parent: &adw::ApplicationWindow,
+    preview: &TransactionPreview,
+    on_action: impl Fn(TransactionDialogAction) + 'static,
+) {
+    let heading = if preview.has_errors {
+        "Cannot Resolve Transaction"
+    } else {
+        "Confirm Package Changes"
+    };
+
+    let body = if preview.has_errors && !preview.allow_erasing {
+        "DNF5 reported dependency conflicts. Retrying with Allow Erasing may remove conflicting installed packages.".to_string()
+    } else if preview.has_errors {
+        "DNF5 reported dependency conflicts that prevent applying these changes.".to_string()
+    } else {
+        format!(
+            "{} package action(s) · Download: {} · Disk change: {}",
+            preview.items.len(),
+            format_bytes(preview.total_download_bytes),
+            format_signed_bytes(preview.net_install_delta_bytes),
+        )
+    };
+
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .build();
+
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+
+    if preview.has_errors {
+        if preview.problems.is_empty() {
+            let row = adw::ActionRow::builder()
+                .title("Dependency resolution failed without additional details.")
+                .build();
+            list.append(&row);
+        } else {
+            for prob in &preview.problems {
+                let row = adw::ActionRow::builder()
+                    .title(gtk::glib::markup_escape_text(prob))
+                    .build();
+                list.append(&row);
+            }
+        }
+    } else {
+        for item in &preview.items {
+            let subtitle = if item.reason.is_empty() {
+                format!(
+                    "{} · {} · {} · {}",
+                    item.action, item.evr, item.arch, item.repo_id
+                )
+            } else {
+                format!(
+                    "{} ({}) · {} · {} · {}",
+                    item.action, item.reason, item.evr, item.arch, item.repo_id
+                )
+            };
+            let row = adw::ActionRow::builder()
+                .title(gtk::glib::markup_escape_text(&item.name))
+                .subtitle(gtk::glib::markup_escape_text(&subtitle))
+                .build();
+            let icon_name = match item.action.as_str() {
+                "Remove" | "Replaced" => {
+                    row.add_css_class("error");
+                    "user-trash-symbolic"
+                }
+                "Upgrade" => "software-update-available-symbolic",
+                "Downgrade" | "Reinstall" => "view-refresh-symbolic",
+                _ => "list-add-symbolic",
+            };
+            let icon = gtk::Image::builder()
+                .icon_name(icon_name)
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .build();
+            row.add_prefix(&icon);
+            if item.download_size > 0 {
+                let size_lbl = gtk::Label::builder()
+                    .label(format_bytes(item.download_size))
+                    .css_classes(["caption", "numeric", "dim-label"])
+                    .valign(gtk::Align::Center)
+                    .build();
+                row.add_suffix(&size_lbl);
+            }
+            list.append(&row);
+        }
+    }
+
+    let scrolled = gtk::ScrolledWindow::builder()
+        .min_content_height(140)
+        .max_content_height(320)
+        .propagate_natural_height(true)
+        .child(&list)
+        .build();
+    dialog.set_extra_child(Some(&scrolled));
+
+    dialog.add_response("cancel", "Cancel");
+    if preview.has_errors && !preview.allow_erasing {
+        dialog.add_response("retry_erasing", "Retry (Allow Erasing)");
+        dialog.set_response_appearance("retry_erasing", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+    } else if !preview.has_errors && !preview.items.is_empty() {
+        dialog.add_response("apply", "Apply");
+        dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("apply"));
+    } else {
+        dialog.set_default_response(Some("cancel"));
+    }
+    dialog.set_close_response("cancel");
+
+    dialog.connect_response(None, move |_, response| {
+        let action = match response {
+            "apply" => TransactionDialogAction::Apply,
+            "retry_erasing" => TransactionDialogAction::RetryAllowErasing,
+            _ => TransactionDialogAction::Cancel,
+        };
+        on_action(action);
+    });
+
+    dialog.present(Some(parent));
+}

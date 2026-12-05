@@ -1,6 +1,6 @@
 [package]
 name = "veloce"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "A clean, GNOME-native GTK4/Libadwaita package manager for Fedora DNF5"
 license = "GPL-3.0-or-later"

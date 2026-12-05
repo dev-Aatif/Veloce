@@ -657,7 +657,7 @@ impl BackendWorker {
             })
             .collect();
 
-        out.sort_by(|a, b| (!a.enabled, a.id.clone()).cmp(&(!b.enabled, b.id.clone())));
+        out.sort_by_key(|a| (!a.enabled, a.id.clone()));
         Ok(out)
     }
 

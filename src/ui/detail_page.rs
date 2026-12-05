@@ -1,4 +1,4 @@
-use crate::model::{Package, QueueAction, format_bytes};
+use crate::model::{CopyCommand, Package, QueueAction, format_bytes, package_copy_commands};
 use adw::gtk;
 use adw::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -74,11 +74,13 @@ impl DetailPageHandle {
         let actions_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(8)
-            .valign(gtk::Align::Center)
+            .halign(gtk::Align::Start)
             .build();
 
+        // Title above actions so long names and several action buttons never squeeze each other
+        // in narrow windows.
         let hero = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
+            .orientation(gtk::Orientation::Vertical)
             .spacing(12)
             .build();
         hero.append(&title_box);
@@ -266,6 +268,24 @@ impl DetailPageHandle {
 
             self.body_box.append(&tech_group);
         }
+
+        // Copyable terminal commands (info, update check, install/remove, ...)
+        let commands = package_copy_commands(pkg);
+        if !commands.is_empty() {
+            let cmd_group = adw::PreferencesGroup::builder()
+                .title("Terminal Commands")
+                .description("Copy a dnf5 command to run in a terminal.")
+                .build();
+            let expander = adw::ExpanderRow::builder()
+                .title("Copy Command")
+                .subtitle("Info, update check, install, remove and more")
+                .build();
+            for cmd in &commands {
+                expander.add_row(&command_row(cmd));
+            }
+            cmd_group.add(&expander);
+            self.body_box.append(&cmd_group);
+        }
     }
 
     fn rebuild_actions(
@@ -336,6 +356,42 @@ impl DetailPageHandle {
             });
             self.actions_box.append(&action_btn);
         }
+    }
+}
+
+/// One expander row per command: shows the exact command and copies it on click.
+fn command_row(cmd: &CopyCommand) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(cmd.label)
+        .subtitle(gtk::glib::markup_escape_text(&cmd.command))
+        .subtitle_lines(0)
+        .build();
+    let copy_btn = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .tooltip_text("Copy command")
+        .build();
+    copy_btn.update_property(&[gtk::accessible::Property::Label(&format!(
+        "Copy command: {}",
+        cmd.label
+    ))]);
+    let command = cmd.command.clone();
+    copy_btn.connect_clicked(move |btn| copy_to_clipboard(btn, &command));
+    row.add_suffix(&copy_btn);
+    row.set_activatable_widget(Some(&copy_btn));
+    row
+}
+
+fn copy_to_clipboard(widget: &impl IsA<gtk::Widget>, text: &str) {
+    widget.clipboard().set_text(text);
+    if let Some(overlay) = widget
+        .ancestor(adw::ToastOverlay::static_type())
+        .and_downcast::<adw::ToastOverlay>()
+    {
+        let toast = adw::Toast::new("Command copied");
+        toast.set_timeout(2);
+        overlay.add_toast(toast);
     }
 }
 

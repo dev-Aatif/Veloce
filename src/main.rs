@@ -1,6 +1,7 @@
 mod backend;
 mod dbus;
 mod model;
+mod notifier;
 mod ui;
 mod updater;
 

@@ -2,46 +2,52 @@
 set -euo pipefail
 
 # Lightweight unprivileged check for available RPM updates via dnf5.
-# Exits 0 whether updates exist or not; sends a desktop notification when the
-# pending update count changes from the previous check.
+# Run on a schedule by the systemd --user timer that Veloce manages
+# (Preferences -> Update Notifications). Exits 0 whether updates exist or not and
+# sends one desktop notification per run when updates are pending.
 if ! command -v dnf5 >/dev/null 2>&1; then
     exit 0
 fi
 
-state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/veloce"
-if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
-    state_file="${XDG_RUNTIME_DIR}/veloce-last-update-count"
-else
-    mkdir -p "$state_dir"
-    state_file="${state_dir}/last-update-count"
-fi
-
 set +e
-output=$(COLUMNS=512 dnf5 check-update --quiet --assumeno 2>/dev/null)
+output=$(COLUMNS=512 dnf5 check-update --refresh --quiet --assumeno 2>/dev/null)
 rc=$?
 set -e
 
-if [[ $rc -eq 0 ]]; then
-    rm -f "$state_file"
+# dnf5 check-update returns 100 when updates are available (0 none, 1 offline/error).
+if [[ $rc -ne 100 ]]; then
     exit 0
 fi
 
-# dnf5 check-update returns 100 when updates are available (1 on offline/error).
-if [[ $rc -eq 100 ]]; then
-    count=$(printf '%s\n' "$output" | awk '/^Obsoleting/ { exit } NF >= 3 { c++ } END { print c + 0 }')
-    prev_count=""
-    if [[ -f "$state_file" ]]; then
-        prev_count=$(cat "$state_file" 2>/dev/null || true)
-    fi
+count=$(printf '%s\n' "$output" | awk '/^Obsoleting/ { exit } NF >= 3 { c++ } END { print c + 0 }')
+if [[ $count -le 0 ]]; then
+    exit 0
+fi
 
-    if [[ $count -gt 0 && "$count" != "$prev_count" ]]; then
-        printf '%s\n' "$count" >"$state_file"
-        if command -v notify-send >/dev/null 2>&1; then
-            notify-send \
-                --app-name="Veloce" \
-                --icon="software-update-available-symbolic" \
-                "RPM Updates Available" \
-                "$count package update(s) ready. Open Veloce to review and apply."
+command -v notify-send >/dev/null 2>&1 || exit 0
+
+if [[ $count -eq 1 ]]; then
+    body="1 package update is ready. Open Veloce to review and apply."
+else
+    body="$count package updates are ready. Open Veloce to review and apply."
+fi
+
+# The "Open Veloce" action needs libnotify >= 0.8 (notify-send --action/--wait).
+# Bound the wait so the oneshot service can never hang on an unanswered notification.
+if notify-send --help 2>&1 | grep -q -- '--action'; then
+    action=$(timeout 120 notify-send --wait \
+        --app-name="Veloce" \
+        --icon="software-update-available-symbolic" \
+        --action="open=Open Veloce" \
+        "RPM Updates Available" "$body" 2>/dev/null || true)
+    if [[ "$action" == "open" ]]; then
+        if command -v gtk-launch >/dev/null 2>&1; then
+            gtk-launch io.github.veloce.App >/dev/null 2>&1 || true
         fi
     fi
+else
+    notify-send \
+        --app-name="Veloce" \
+        --icon="software-update-available-symbolic" \
+        "RPM Updates Available" "$body"
 fi

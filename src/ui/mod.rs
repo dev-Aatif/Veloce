@@ -4,7 +4,8 @@ pub mod transaction_dialog;
 
 use crate::model::{
     AppCommand, AppEvent, AppSettings, Package, PendingQueue, QueueAction, RepoInfo,
-    contains_ascii_icase, is_valid_copr_slug, package_spec,
+    NotifyInterval, contains_ascii_icase, format_fingerprint, humanize_error, is_valid_copr_slug, package_spec,
+    pluralize, truncate_with_ellipsis,
 };
 use adw::gtk;
 use adw::prelude::*;
@@ -127,6 +128,7 @@ pub fn build_window(
         .icon_name("view-refresh-symbolic")
         .tooltip_text("Refresh repository metadata (F5)")
         .build();
+    refresh_btn.update_property(&[gtk::accessible::Property::Label("Refresh repository metadata")]);
     let updates_toolbar = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(8)
@@ -135,6 +137,7 @@ pub fn build_window(
         .label("Available System Updates")
         .xalign(0.0)
         .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["title-4"])
         .build();
     updates_toolbar.append(&updates_heading);
@@ -239,10 +242,18 @@ pub fn build_window(
     busy_box.append(&busy_label);
 
     let queue_toggle = gtk::ToggleButton::builder()
-        .icon_name("view-list-symbolic")
+        .child(
+            &adw::ButtonContent::builder()
+                .icon_name("view-list-symbolic")
+                .label("Queue")
+                .build(),
+        )
         .active(loaded_settings.queue_mode)
         .tooltip_text("Queue Mode: batch multiple installs and removals")
         .build();
+    queue_toggle.update_property(&[gtk::accessible::Property::Label(
+        "Queue Mode: batch multiple installs and removals",
+    )]);
 
     let primary_menu = gtk::gio::Menu::new();
     primary_menu.append(Some("Refresh Metadata"), Some("win.refresh"));
@@ -254,6 +265,7 @@ pub fn build_window(
         .menu_model(&primary_menu)
         .tooltip_text("Main Menu")
         .build();
+    menu_btn.update_property(&[gtk::accessible::Property::Label("Main Menu")]);
 
     let view_switcher = adw::ViewSwitcher::builder()
         .stack(&stack)
@@ -292,7 +304,7 @@ pub fn build_window(
         .child(&queue_popover_scroll)
         .build();
     let queue_summary_btn = gtk::MenuButton::builder()
-        .label("0 queued change(s)")
+        .label("0 queued changes")
         .popover(&queue_popover)
         .css_classes(["flat"])
         .halign(gtk::Align::Start)
@@ -410,11 +422,12 @@ pub fn build_window(
                 (st.queue_mode, st.queue.is_empty(), st.queue.entries())
             };
             let count = entries.len();
-            queue_summary_btn.set_label(&format!("{count} queued change(s)"));
+            queue_summary_btn.set_label(&format!("{} queued", pluralize(count, "change", "changes")));
             queue_revealer.set_reveal_child(queue_mode && !is_empty);
             if !is_empty {
                 queue_toggle.set_tooltip_text(Some(&format!(
-                    "Queue Mode ({count} staged change(s))"
+                    "Queue Mode ({} staged)",
+                    pluralize(count, "change", "changes")
                 )));
             } else {
                 queue_toggle
@@ -449,7 +462,7 @@ pub fn build_window(
                         let st = st_rm.borrow();
                         (st.queue_mode, st.queue.len(), st.queue.is_empty())
                     };
-                    summary_btn.set_label(&format!("{rem} queued change(s)"));
+                    summary_btn.set_label(&format!("{} queued", pluralize(rem, "change", "changes")));
                     if rem_empty {
                         pop.popdown();
                         toggle.set_tooltip_text(Some(
@@ -652,6 +665,7 @@ pub fn build_window(
         .icon_name("io.github.veloce.App")
         .default_width(820)
         .default_height(640)
+        .width_request(360)
         .content(&toast_overlay)
         .build();
 
@@ -1275,7 +1289,21 @@ pub fn build_window(
         });
     }
 
-    // Keyboard shortcuts: Ctrl+F focuses search/filter, F5/Ctrl+R refreshes updates
+    // Keyboard shortcuts: Ctrl+F focuses search/filter. F5/Ctrl+R (refresh), Ctrl+, (preferences)
+    // and Ctrl+Q (quit) are registered as action accelerators so the menu displays them.
+    app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
+    app.set_accels_for_action("win.preferences", &["<Control>comma"]);
+    app.set_accels_for_action("app.quit", &["<Control>q"]);
+    if app.lookup_action("quit").is_none() {
+        let quit = gtk::gio::SimpleAction::new("quit", None);
+        let app_weak = app.downgrade();
+        quit.connect_activate(move |_, _| {
+            if let Some(app) = app_weak.upgrade() {
+                app.quit();
+            }
+        });
+        app.add_action(&quit);
+    }
     let shortcuts = gtk::ShortcutController::new();
     shortcuts.set_scope(gtk::ShortcutScope::Managed);
     if let Some(trigger) = gtk::ShortcutTrigger::parse_string("<Control>f") {
@@ -1304,22 +1332,6 @@ pub fn build_window(
                 gtk::glib::Propagation::Stop
             })),
         ));
-    }
-    for accel in ["F5", "<Control>r"] {
-        if let Some(trigger) = gtk::ShortcutTrigger::parse_string(accel) {
-            let state_ref = state.clone();
-            let send_ref = send_cmd.clone();
-            shortcuts.add_shortcut(gtk::Shortcut::new(
-                Some(trigger),
-                Some(gtk::CallbackAction::new(move |_, _| {
-                    if state_ref.borrow().actions_enabled() {
-                        send_ref(AppCommand::RefreshMetadata);
-                        send_ref(AppCommand::LoadUpdates);
-                    }
-                    gtk::glib::Propagation::Stop
-                })),
-            ));
-        }
     }
     window.add_controller(shortcuts);
 
@@ -1586,19 +1598,24 @@ pub fn build_window(
                             } else {
                                 user_ids.join(", ")
                             };
-                            let body = format!(
-                                "Signer: {owner}\nFingerprint: {fingerprint}\nURL: {url}"
-                            );
+                            let body = format!("Signer: {owner}\nSource: {url}");
+                            let fingerprint_label = gtk::Label::builder()
+                                .label(format!(
+                                    "Fingerprint\n{}",
+                                    format_fingerprint(&fingerprint)
+                                ))
+                                .css_classes(["monospace"])
+                                .selectable(true)
+                                .wrap(true)
+                                .xalign(0.0)
+                                .build();
                             let dialog = adw::AlertDialog::builder()
                                 .heading("Import Repository GPG Key?")
                                 .body(body)
+                                .extra_child(&fingerprint_label)
                                 .build();
                             dialog.add_response("reject", "Reject");
                             dialog.add_response("import", "Trust & Import");
-                            dialog.set_response_appearance(
-                                "import",
-                                adw::ResponseAppearance::Suggested,
-                            );
                             dialog.set_default_response(Some("reject"));
                             dialog.set_close_response("reject");
                             state.borrow_mut().active_key_dialog = Some(dialog.clone());
@@ -1677,7 +1694,7 @@ pub fn build_window(
                     AppEvent::AppUpdateResult { silent, result } => match result {
                         Err(err) => {
                             if !silent {
-                                show_toast(&toast_overlay, &err);
+                                show_error(&toast_overlay, &err);
                             }
                         }
                         Ok(info) => {
@@ -1695,8 +1712,7 @@ pub fn build_window(
                                 );
                                 let notes_trim = info.notes.trim();
                                 if !notes_trim.is_empty() {
-                                    let preview_notes: String =
-                                        notes_trim.chars().take(400).collect();
+                                    let preview_notes = truncate_with_ellipsis(notes_trim, 400);
                                     body.push_str("\n\n");
                                     body.push_str(&preview_notes);
                                 }
@@ -1753,7 +1769,7 @@ pub fn build_window(
                     },
                     AppEvent::AppUpdateFinished { success, message } => {
                         if !success {
-                            show_toast(&toast_overlay, &message);
+                            show_error(&toast_overlay, &message);
                         } else if let Some(win) = window_weak.upgrade() {
                             let dialog = adw::AlertDialog::builder()
                                 .heading("Veloce Updated")
@@ -1771,8 +1787,8 @@ pub fn build_window(
                             let toast = toast_overlay.clone();
                             dialog.connect_response(None, move |_, resp| {
                                 if resp == "restart" {
-                                    match std::env::current_exe()
-                                        .and_then(|exe| std::process::Command::new(exe).spawn())
+                                    match crate::updater::current_exe_path()
+                                        .and_then(|exe| crate::updater::spawn_restart(&exe))
                                     {
                                         Ok(_) => {
                                             if let Some(app) = win_ref.application() {
@@ -1807,7 +1823,7 @@ pub fn build_window(
                         populate_repos_list(&repos_list, &repos_snapshot, &state, &send_cmd);
                         sync_controls();
                         progress_revealer.set_reveal_child(false);
-                        show_toast(&toast_overlay, &err);
+                        show_error(&toast_overlay, &err);
                         refresh_lists();
                     }
                 }
@@ -1827,6 +1843,11 @@ fn show_preferences_dialog(
     send_cmd: &(impl Fn(AppCommand) + Clone + 'static),
     toast_overlay: &adw::ToastOverlay,
 ) {
+    // The timer on disk is the source of truth (the user may have removed it manually).
+    {
+        let mut st = state.borrow_mut();
+        st.settings.update_notify_interval = crate::notifier::installed_interval();
+    }
     let settings = state.borrow().settings.clone();
 
     let views_group = adw::PreferencesGroup::builder()
@@ -1865,7 +1886,7 @@ fn show_preferences_dialog(
         .title("Repository Cache")
         .build();
     let refresh_row = adw::ActionRow::builder()
-        .title("Expire & Refresh Metadata")
+        .title("Expire &amp; Refresh Metadata")
         .subtitle("Force DNF5 to re-fetch repository metadata")
         .build();
     let refresh_btn = gtk::Button::builder()
@@ -1874,6 +1895,27 @@ fn show_preferences_dialog(
         .build();
     refresh_row.add_suffix(&refresh_btn);
     cache_group.add(&refresh_row);
+
+    let notify_group = adw::PreferencesGroup::builder()
+        .title("Update Notifications")
+        .description(
+            "Get a desktop notification when RPM updates are available. Veloce checks in the \
+             background with a systemd user timer and does not stay running.",
+        )
+        .build();
+    let notify_model = gtk::StringList::new(
+        &NotifyInterval::ALL
+            .iter()
+            .map(|i| i.label())
+            .collect::<Vec<_>>(),
+    );
+    let notify_row = adw::ComboRow::builder()
+        .title("Check for Updates")
+        .subtitle("How often to check and notify")
+        .model(&notify_model)
+        .selected(settings.update_notify_interval.index())
+        .build();
+    notify_group.add(&notify_row);
 
     let app_group = adw::PreferencesGroup::builder()
         .title("Veloce Application")
@@ -1899,6 +1941,7 @@ fn show_preferences_dialog(
     page.add(&views_group);
     page.add(&tx_group);
     page.add(&cache_group);
+    page.add(&notify_group);
     page.add(&app_group);
 
     let dialog = adw::PreferencesDialog::builder()
@@ -1972,6 +2015,49 @@ fn show_preferences_dialog(
     }
     {
         let st = state.clone();
+        let toast = toast_overlay.clone();
+        // Set while reverting the row after a failure so the handler doesn't re-apply.
+        let reverting = Rc::new(std::cell::Cell::new(false));
+        notify_row.connect_selected_notify(move |row| {
+            if reverting.get() {
+                return;
+            }
+            let interval = NotifyInterval::from_index(row.selected());
+            if interval == st.borrow().settings.update_notify_interval {
+                return;
+            }
+            row.set_sensitive(false);
+            let st = st.clone();
+            let toast = toast.clone();
+            let row = row.clone();
+            let reverting = reverting.clone();
+            gtk::glib::spawn_future_local(async move {
+                let result = gtk::gio::spawn_blocking(move || crate::notifier::apply(interval))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("notification setup task panicked"))
+                    .and_then(|r| r);
+                match result {
+                    Ok(message) => {
+                        let mut s = st.borrow_mut();
+                        s.settings.update_notify_interval = interval;
+                        s.settings.save();
+                        drop(s);
+                        show_toast(&toast, &message);
+                    }
+                    Err(err) => {
+                        let previous = st.borrow().settings.update_notify_interval;
+                        reverting.set(true);
+                        row.set_selected(previous.index());
+                        reverting.set(false);
+                        show_error(&toast, &format!("{err:#}"));
+                    }
+                }
+                row.set_sensitive(true);
+            });
+        });
+    }
+    {
+        let st = state.clone();
         startup_upd_row.connect_active_notify(move |row| {
             let mut s = st.borrow_mut();
             s.settings.check_app_updates_on_startup = row.is_active();
@@ -2027,6 +2113,64 @@ fn show_toast(overlay: &adw::ToastOverlay, message: &str) {
     let toast = adw::Toast::new(message);
     toast.set_use_markup(false);
     overlay.add_toast(toast);
+}
+
+/// Shows a plain-language error toast. When the raw error carries more detail than the summary,
+/// the toast offers a "Details" button that opens a dialog with the full text and a copy action.
+fn show_error(overlay: &adw::ToastOverlay, raw: &str) {
+    let err = humanize_error(raw);
+    let toast = adw::Toast::new(&err.summary);
+    toast.set_use_markup(false);
+    toast.set_timeout(10);
+    if err.details != err.summary {
+        toast.set_button_label(Some("Details"));
+        let overlay_weak = overlay.downgrade();
+        let details = err.details.clone();
+        toast.connect_button_clicked(move |_| {
+            if let Some(overlay) = overlay_weak.upgrade() {
+                show_error_details(&overlay, &details);
+            }
+        });
+    }
+    overlay.add_toast(toast);
+}
+
+fn show_error_details(overlay: &adw::ToastOverlay, details: &str) {
+    let label = gtk::Label::builder()
+        .label(details)
+        .css_classes(["monospace"])
+        .selectable(true)
+        .wrap(true)
+        .xalign(0.0)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    let scrolled = gtk::ScrolledWindow::builder()
+        .min_content_height(80)
+        .max_content_height(260)
+        .propagate_natural_height(true)
+        .child(&label)
+        .css_classes(["card"])
+        .build();
+    let dialog = adw::AlertDialog::builder()
+        .heading("Error Details")
+        .extra_child(&scrolled)
+        .build();
+    dialog.add_response("close", "Close");
+    dialog.add_response("copy", "Copy Details");
+    dialog.set_default_response(Some("close"));
+    dialog.set_close_response("close");
+    let overlay_weak = overlay.downgrade();
+    let text = details.to_string();
+    dialog.connect_response(Some("copy"), move |_, _| {
+        if let Some(overlay) = overlay_weak.upgrade() {
+            overlay.clipboard().set_text(&text);
+            show_toast(&overlay, "Error details copied");
+        }
+    });
+    dialog.present(Some(overlay));
 }
 
 fn concise_disconnect_title(raw: &str) -> String {
@@ -2125,11 +2269,30 @@ fn populate_repos_list(
                 .build();
             let st_rm = state.clone();
             let send_rm = send_cmd.clone();
-            remove_btn.connect_clicked(move |_| {
+            remove_btn.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Remove COPR repository {slug}"
+            ))]);
+            remove_btn.connect_clicked(move |btn| {
                 if !st_rm.borrow().actions_enabled() {
                     return;
                 }
-                send_rm(AppCommand::RemoveCopr { slug: slug.clone() });
+                let dialog = adw::AlertDialog::builder()
+                    .heading("Remove COPR Repository?")
+                    .body(format!(
+                        "{slug} will be removed. Packages already installed from it stay installed but will no longer receive updates."
+                    ))
+                    .build();
+                dialog.add_response("cancel", "Cancel");
+                dialog.add_response("remove", "Remove");
+                dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+                dialog.set_default_response(Some("cancel"));
+                dialog.set_close_response("cancel");
+                let send = send_rm.clone();
+                let slug = slug.clone();
+                dialog.connect_response(Some("remove"), move |_, _| {
+                    send(AppCommand::RemoveCopr { slug: slug.clone() });
+                });
+                dialog.present(Some(btn));
             });
             row.add_suffix(&remove_btn);
         }

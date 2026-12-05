@@ -5,27 +5,52 @@ on:
     tags:
       - "v*"
 
+# Least privilege by default; only the publish job below is granted write access.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-fedora-tarball:
     runs-on: ubuntu-latest
     container:
-      image: fedora:latest
+      image: fedora:43
     steps:
       - name: Install build dependencies
         run: |
-          dnf install -y rust cargo gcc pkg-config gtk4-devel libadwaita-devel tar gzip
+          dnf install -y rust cargo clippy gcc pkg-config gtk4-devel libadwaita-devel tar gzip
 
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Lint (clippy, warnings are errors)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
       - name: Run tests
-        run: cargo test
+        run: cargo test --locked
 
       - name: Package release tarball
         run: bash scripts/package-release.sh
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: veloce-dist
+          path: |
+            dist/veloce-*.tar.gz
+            dist/veloce-*.tar.gz.sha256
+          if-no-files-found: error
+
+  publish-release:
+    needs: build-fedora-tarball
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: veloce-dist
+          path: dist
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

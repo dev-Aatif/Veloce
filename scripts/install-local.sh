@@ -5,7 +5,7 @@ set -euo pipefail
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root_dir"
 
-cargo build --release
+cargo build --release --locked
 
 bin_dir="${HOME}/.local/bin"
 data_home="${XDG_DATA_HOME:-${HOME}/.local/share}"

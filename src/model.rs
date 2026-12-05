@@ -4,6 +4,38 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
+/// How often the optional background job checks for RPM updates and sends a notification.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum NotifyInterval {
+    #[default]
+    Off,
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+impl NotifyInterval {
+    pub const ALL: [NotifyInterval; 4] = [Self::Off, Self::Daily, Self::Weekly, Self::Monthly];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Daily => "Once a day",
+            Self::Weekly => "Once a week",
+            Self::Monthly => "Once a month",
+        }
+    }
+
+    pub fn index(self) -> u32 {
+        Self::ALL.iter().position(|i| *i == self).unwrap_or(0) as u32
+    }
+
+    pub fn from_index(index: u32) -> Self {
+        Self::ALL.get(index as usize).copied().unwrap_or_default()
+    }
+}
+
 /// User preferences persisted to `${XDG_CONFIG_HOME:-~/.config}/veloce/settings.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -13,6 +45,8 @@ pub struct AppSettings {
     pub queue_mode: bool,
     pub default_allow_erasing: bool,
     pub check_app_updates_on_startup: bool,
+    /// Background update-notification schedule (managed through a systemd user timer).
+    pub update_notify_interval: NotifyInterval,
 }
 
 impl Default for AppSettings {
@@ -23,6 +57,7 @@ impl Default for AppSettings {
             queue_mode: false,
             default_allow_erasing: false,
             check_app_updates_on_startup: true,
+            update_notify_interval: NotifyInterval::Off,
         }
     }
 }
@@ -53,9 +88,23 @@ impl AppSettings {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
+            let _ = write_atomic(&path, json.as_bytes());
         }
     }
+}
+
+/// Writes `contents` to a sibling temp file and renames it over `path`, so a crash mid-write
+/// can never leave a truncated settings file behind.
+fn write_atomic(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(format!(".tmp-{}", std::process::id()));
+    let tmp_path = path.with_file_name(tmp_name);
+    std::fs::write(&tmp_path, contents)?;
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 fn de_string_or_default<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -532,6 +581,29 @@ impl TransactionPreview {
             net_install_delta_bytes,
         }
     }
+
+    /// Short per-action breakdown such as `2 to install · 1 to upgrade · 1 to remove`.
+    pub fn action_summary(&self) -> String {
+        let count = |actions: &[&str]| {
+            self.items
+                .iter()
+                .filter(|i| actions.contains(&i.action.as_str()))
+                .count()
+        };
+        let parts = [
+            (count(&["Install"]), "to install"),
+            (count(&["Upgrade"]), "to upgrade"),
+            (count(&["Downgrade"]), "to downgrade"),
+            (count(&["Reinstall"]), "to reinstall"),
+            (count(&["Remove", "Replaced"]), "to remove"),
+        ];
+        parts
+            .iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, label)| format!("{n} {label}"))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
 }
 
 /// Release metadata returned when checking GitHub Releases for a newer Veloce version.
@@ -778,6 +850,141 @@ pub fn format_signed_bytes(delta: i64) -> String {
     }
 }
 
+/// Returns `"1 change"` / `"3 changes"` style text for a count.
+pub fn pluralize(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("{count} {singular}")
+    } else {
+        format!("{count} {plural}")
+    }
+}
+
+/// Truncates `text` to at most `max_chars` characters, appending an ellipsis when cut.
+pub fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+/// Groups a hex fingerprint into blocks of four characters for easier visual comparison.
+pub fn format_fingerprint(raw: &str) -> String {
+    let compact: Vec<char> = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    compact
+        .chunks(4)
+        .map(|chunk| chunk.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// User-facing error text: a short plain-language summary plus the raw technical details.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserError {
+    pub summary: String,
+    pub details: String,
+}
+
+/// Translates raw D-Bus / Polkit / DNF / curl error chains into short, readable sentences.
+/// The original text is always preserved in `details` so it can be inspected and copied.
+pub fn humanize_error(raw: &str) -> UserError {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let summary = if lower.contains("authentication cancelled") {
+        "Authentication was cancelled."
+    } else if lower.contains("accessdenied")
+        || lower.contains("not authorized")
+        || lower.contains("polkit")
+        || lower.contains("policykit")
+    {
+        "Authorization was denied. Administrator permission is required for this action."
+    } else if lower.contains("serviceunknown")
+        || lower.contains("namehasnoowner")
+        || lower.contains("unknownobject")
+    {
+        "The DNF5 daemon is not reachable. Try reconnecting."
+    } else if lower.contains("could not resolve host")
+        || lower.contains("cannot download")
+        || lower.contains("failed to download")
+        || lower.contains("curl error")
+        || lower.contains("network is unreachable")
+    {
+        "Could not reach the repository. Check your network connection and try again."
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        "The operation timed out. Please try again."
+    } else if lower.contains("no match for argument") || lower.contains("no matching packages") {
+        "No matching package was found in the enabled repositories."
+    } else if lower.contains("gpg") && lower.contains("fail") {
+        "A package or repository signature could not be verified."
+    } else {
+        return UserError {
+            summary: truncate_with_ellipsis(trimmed, 160),
+            details: trimmed.to_string(),
+        };
+    };
+    UserError {
+        summary: summary.to_string(),
+        details: trimmed.to_string(),
+    }
+}
+
+/// A ready-to-run terminal command shown on the package detail page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyCommand {
+    pub label: &'static str,
+    pub command: String,
+    pub needs_root: bool,
+}
+
+/// Quotes a shell argument only when it contains characters outside the safe set.
+pub fn shell_quote(arg: &str) -> String {
+    let safe = !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '@' | '%' | ':' | ',' | '/' | '='));
+    if safe {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+/// Builds the terminal commands relevant to `pkg`'s current state for the detail page.
+/// Returns an empty list for names that could be mistaken for command-line options.
+pub fn package_copy_commands(pkg: &Package) -> Vec<CopyCommand> {
+    if pkg.name.is_empty() || pkg.name.starts_with('-') {
+        return Vec::new();
+    }
+    let spec = shell_quote(&package_spec(&pkg.name, &pkg.arch));
+    let name = shell_quote(&pkg.name);
+    let cmd = |label: &'static str, command: String, needs_root: bool| CopyCommand {
+        label,
+        command,
+        needs_root,
+    };
+
+    let mut out = vec![
+        cmd("Show package info", format!("dnf5 info {spec}"), false),
+        cmd("Check for updates", format!("dnf5 check-update {name}"), false),
+        cmd("List dependencies", format!("dnf5 repoquery --requires {spec}"), false),
+    ];
+    if pkg.is_installed {
+        out.push(cmd("List installed files", format!("rpm -ql {name}"), false));
+        out.push(cmd(
+            "List packages that depend on it",
+            format!("dnf5 repoquery --installed --whatrequires {name}"),
+            false,
+        ));
+        out.push(cmd("Upgrade", format!("sudo dnf5 upgrade {spec}"), true));
+        out.push(cmd("Reinstall", format!("sudo dnf5 reinstall {spec}"), true));
+        out.push(cmd("Remove", format!("sudo dnf5 remove {spec}"), true));
+    } else {
+        out.push(cmd("Install", format!("sudo dnf5 install {spec}"), true));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -986,6 +1193,7 @@ mod tests {
         assert!(!defaults.queue_mode);
         assert!(!defaults.default_allow_erasing);
         assert!(defaults.check_app_updates_on_startup);
+        assert_eq!(defaults.update_notify_interval, NotifyInterval::Off);
 
         let custom = AppSettings {
             user_installed_only: false,
@@ -993,9 +1201,107 @@ mod tests {
             queue_mode: true,
             default_allow_erasing: true,
             check_app_updates_on_startup: false,
+            update_notify_interval: NotifyInterval::Weekly,
         };
         let json = serde_json::to_string(&custom).unwrap();
         let parsed: AppSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, custom);
+    }
+
+    #[test]
+    fn copy_commands_reflect_install_state_and_quote_names() {
+        let mut pkg = sample_pkg("btop", "Monitor");
+        let labels = |cmds: &[CopyCommand]| cmds.iter().map(|c| c.label).collect::<Vec<_>>();
+
+        let available = package_copy_commands(&pkg);
+        assert!(labels(&available).contains(&"Install"));
+        assert!(!labels(&available).contains(&"Remove"));
+        assert!(available.iter().any(|c| c.command == "dnf5 info btop.x86_64"));
+        assert!(available.iter().any(|c| c.command == "dnf5 check-update btop"));
+        assert!(available.iter().any(|c| c.command == "sudo dnf5 install btop.x86_64" && c.needs_root));
+
+        pkg.is_installed = true;
+        let installed = package_copy_commands(&pkg);
+        assert!(labels(&installed).contains(&"Remove"));
+        assert!(!labels(&installed).contains(&"Install"));
+        assert!(installed.iter().any(|c| c.command == "sudo dnf5 remove btop.x86_64"));
+        assert!(installed.iter().any(|c| c.command == "rpm -ql btop"));
+
+        // Hostile or odd names are quoted, and option-like names yield no commands.
+        let mut odd = sample_pkg("a b;rm", "x");
+        odd.arch = String::new();
+        assert!(package_copy_commands(&odd).iter().all(|c| c.command.contains("'a b;rm'")));
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert!(package_copy_commands(&sample_pkg("--help", "x")).is_empty());
+    }
+
+    #[test]
+    fn humanizes_known_errors_and_keeps_details() {
+        let e = humanize_error("org.freedesktop.DBus.Error.AccessDenied: not allowed");
+        assert!(e.summary.starts_with("Authorization was denied"));
+        assert!(e.details.contains("AccessDenied"));
+        assert!(humanize_error("Authentication cancelled").summary.contains("cancelled"));
+        assert!(humanize_error("curl error: Could not resolve host").summary.contains("repository"));
+        let plain = humanize_error("something unexpected");
+        assert_eq!(plain.summary, plain.details);
+        let long = humanize_error(&"x".repeat(500));
+        assert!(long.summary.chars().count() <= 161);
+        assert_eq!(long.details.len(), 500);
+    }
+
+    #[test]
+    fn formats_text_helpers() {
+        assert_eq!(pluralize(1, "change", "changes"), "1 change");
+        assert_eq!(pluralize(0, "change", "changes"), "0 changes");
+        assert_eq!(truncate_with_ellipsis("short", 10), "short");
+        assert_eq!(truncate_with_ellipsis("abcdef", 3), "abc…");
+        assert_eq!(format_fingerprint("ABCD1234EF"), "ABCD 1234 EF");
+    }
+
+    #[test]
+    fn transaction_summary_breaks_down_actions() {
+        let item = |action: &str| TransactionItemPreview {
+            name: "p".into(),
+            evr: "1".into(),
+            arch: "x86_64".into(),
+            repo_id: "fedora".into(),
+            action: action.into(),
+            reason: String::new(),
+            install_size: 0,
+            download_size: 0,
+        };
+        let preview = TransactionPreview::from_items(
+            vec![item("Install"), item("Install"), item("Upgrade"), item("Remove"), item("Replaced")],
+            vec![],
+            0,
+            false,
+        );
+        assert_eq!(preview.action_summary(), "2 to install · 1 to upgrade · 2 to remove");
+    }
+
+    #[test]
+    fn atomic_write_replaces_file_without_leaving_temp_files() {
+        let dir = std::env::temp_dir().join(format!("veloce-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        write_atomic(&path, b"one").unwrap();
+        write_atomic(&path, b"two").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_settings_without_notify_field_load_with_notifications_off() {
+        let parsed: AppSettings = serde_json::from_str(r#"{"queue_mode":true}"#).unwrap();
+        assert!(parsed.queue_mode);
+        assert_eq!(parsed.update_notify_interval, NotifyInterval::Off);
+        let weekly: AppSettings =
+            serde_json::from_str(r#"{"update_notify_interval":"weekly"}"#).unwrap();
+        assert_eq!(weekly.update_notify_interval, NotifyInterval::Weekly);
+        for interval in NotifyInterval::ALL {
+            assert_eq!(NotifyInterval::from_index(interval.index()), interval);
+        }
+        assert_eq!(NotifyInterval::from_index(99), NotifyInterval::Off);
     }
 }

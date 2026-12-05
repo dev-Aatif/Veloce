@@ -21,13 +21,13 @@ pub fn show_transaction_preview_dialog(
     };
 
     let body = if preview.has_errors && !preview.allow_erasing {
-        "DNF5 reported dependency conflicts. Retrying with Allow Erasing may remove conflicting installed packages.".to_string()
+        "DNF5 reported dependency conflicts. Retrying may remove conflicting installed packages.".to_string()
     } else if preview.has_errors {
         "DNF5 reported dependency conflicts that prevent applying these changes.".to_string()
     } else {
         format!(
-            "{} package action(s) · Download: {} · Disk change: {}",
-            preview.items.len(),
+            "{}\nDownload: {} · Disk change: {}",
+            preview.action_summary(),
             format_bytes(preview.total_download_bytes),
             format_signed_bytes(preview.net_install_delta_bytes),
         )
@@ -58,7 +58,10 @@ pub fn show_transaction_preview_dialog(
             }
         }
     } else {
-        for item in &preview.items {
+        // Show removals first so destructive changes are never hidden below the fold.
+        let mut items: Vec<_> = preview.items.iter().collect();
+        items.sort_by_key(|item| !matches!(item.action.as_str(), "Remove" | "Replaced"));
+        for item in items {
             let subtitle = if item.reason.is_empty() {
                 format!(
                     "{} · {} · {} · {}",
@@ -110,7 +113,7 @@ pub fn show_transaction_preview_dialog(
 
     dialog.add_response("cancel", "Cancel");
     if preview.has_errors && !preview.allow_erasing {
-        dialog.add_response("retry_erasing", "Retry (Allow Erasing)");
+        dialog.add_response("retry_erasing", "Retry and Remove Conflicts");
         dialog.set_response_appearance("retry_erasing", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
     } else if !preview.has_errors && !preview.items.is_empty() {

@@ -1,0 +1,81 @@
+# Veloce Roadmap & Distribution Strategy
+
+This document tracks Veloce's release-channel strategy and upcoming engineering milestones.
+
+---
+
+## 1. Project Scope & Guiding Principles
+
+Veloce is a **GNOME-native, RPM-only** package manager built with Rust, GTK4, Libadwaita, and `zbus` on top of Fedora's `dnf5daemon-server` (`org.rpm.dnf.v0`).
+
+- **Pairs cleanly with Flatpak tools:** Veloce focuses strictly on RPM packages and DNF repositories, leaving Flatpaks to **Bazaar** and **Warehouse**.
+- **Low-noise by default:** User-installed RPMs and primary applications are surfaced first; library dependencies and `-devel` / `-doc` subpackages remain one toggle away.
+- **No always-resident store daemon:** `dnf5daemon-server` activates on demand via D-Bus, and optional update notifications use a lightweight `systemd --user` timer (`data/systemd/veloce-update-check.timer`).
+
+---
+
+## 2. Release Channel Strategy
+
+| Channel | Status | Target Milestone | Verdict |
+| :--- | :--- | :--- | :--- |
+| **GitHub Releases** (`.tar.gz` + `install.sh` + `.sha256`) | **Ready now** | `v0.1.0` | **Primary launch channel** for early adopters and real-world daily testing, paired with Veloce's built-in self-updater (`src/updater.rs`). |
+| **Fedora COPR** (native `.rpm`) | Planned next | `v0.2.0` | **Best long-term distribution channel** for Fedora users—no Rust toolchain or GTK4 devel headers needed, and updates integrate natively with `dnf5`. |
+| **`crates.io`** (`cargo install veloce`) | Optional / Low priority | `v0.2.x+` | Requires `rust`, `cargo`, `gcc`, `gtk4-devel`, and `libadwaita-devel` on the user's machine and cannot install `.desktop`, icon, or systemd unit files cleanly. |
+| **Flatpak / Flathub** | **Not planned** | — | Flatpak's sandbox conflicts directly with host `org.rpm.dnf.v0` (`dnf5daemon-server`) access and `pkexec dnf5 copr`. |
+
+### Packaging Readiness Note for COPR
+
+Before shipping a COPR `.rpm`, Veloce's GitHub self-updater (`src/updater.rs`) should be gated behind a Cargo feature flag (for example `default = ["self-update"]`). That keeps automatic self-updates enabled for GitHub tarball installs while allowing RPM/COPR builds (`--no-default-features`) to let `dnf5` own upgrades cleanly.
+
+---
+
+## 3. Milestones
+
+### `v0.1.0` — Initial Public Release *(Current)*
+
+- **Core views:** `Search`, `Updates`, `Installed`, and `Repos` tabs with virtualized `GtkListView` lists and push `AdwNavigationPage` details (`DetailPageHandle`).
+- **DNF5 D-Bus integration (`src/dbus/mod.rs`, `src/backend.rs`):** `list_fd` JSON streaming, automatic session recovery, GPG key confirmation prompts, and `pkexec dnf5 copr` management.
+- **Hybrid workflow:** Immediate 1-click actions with dependency/disk-delta `TransactionPreview` confirmation, plus toggleable **Queue Mode** (`PendingQueue`).
+- **Live feedback & cancellation:** Real-time download byte/percentage progress, `BusyStatus` header indicators, and non-blocking `Goal::cancel` support.
+- **Branding, preferences & self-update:** Embedded vector icon (`data/icons/hicolor/scalable/apps/io.github.veloce.App.svg`), `.desktop` launcher, `PreferencesDialog`, `AboutDialog`, `AppSettings` (`~/.config/veloce/settings.json`), and GitHub Releases self-updater (`src/updater.rs`, `.github/workflows/release.yml`).
+
+### `v0.1.x` — Real-World Stabilization *(Next 1–2 Weeks)*
+
+Focus on validating Veloce as a daily driver before broadening distribution to COPR:
+
+- **Live `Goal::cancel` edge cases:** Verify cancellation behavior across both the DNF download phase and the post-download RPM scriptlet/install boundary on Fedora.
+- **Cargo `self-update` feature gate:** Isolate `src/updater.rs` behind `#[cfg(feature = "self-update")]` so future RPM/COPR builds cleanly defer upgrades to `dnf5`.
+- **Responsive layout & error copy polish:** Improve narrow-window header/action-bar wrapping and translate raw D-Bus/Polkit error strings into clearer user-facing messages.
+- **Expanded unit test coverage (`src/model.rs`):** Add targeted unit tests for `Package::display_version`, `format_bytes`, `contains_ascii_icase`, and `TransactionPreview` action breakdown for `Downgrade` and `Reinstall`.
+
+### `v0.2.0` — Fedora COPR & Essential RPM Workflows
+
+Target release for broad Fedora adoption:
+
+- **Fedora COPR packaging:**
+  - Add `veloce.spec` and AppStream metadata (`data/io.github.veloce.App.metainfo.xml`).
+  - Automate COPR source/SRPM builds on tagged releases (`v*`).
+- **Transaction History view:**
+  - Surface past DNF5 transactions (installs, upgrades, removals, timestamps, rollback/details context) using `org.rpm.dnf.v0.History`.
+- **Local `.rpm` file support:**
+  - Accept local `.rpm` paths via CLI argument and `MimeType=application/x-rpm;` in `data/io.github.veloce.App.desktop`, resolving dependencies through `Rpm::install` + `TransactionPreview`.
+- **Non-blocking background refreshes:**
+  - Decouple slow background tasks (`LoadInstalled`, `RefreshMetadata`) from interactive `Search` and `FetchPackageDetails` queries so browsing never waits behind a full installed-package dump.
+
+### `v0.3.0` — Power-User Polish
+
+- **Downgrade & Reinstall actions:** Expose `Rpm::downgrade` and `Rpm::reinstall` (already defined in `src/dbus/mod.rs`) in `DetailPageHandle` alongside `TransactionPreview` support.
+- **Security & CVE advisory badges:** Query `org.rpm.dnf.v0.Advisory` to highlight security updates and bugfix advisories directly in the **Updates** tab and detail page.
+- ~~In-app systemd timer toggle~~ — shipped: Preferences → Update Notifications (daily / weekly / monthly).
+- **Repos scroll/focus preservation:** Keep list scroll position and keyboard focus stable when toggling repositories in the **Repos** tab.
+
+---
+
+## 4. Explicit Non-Goals
+
+To keep Veloce fast, focused, and maintainable, the following are intentionally out of scope:
+
+- **Flatpak / Snap management:** Better handled by dedicated GNOME apps such as **Bazaar** and **Warehouse**.
+- **App-store social bloat:** No user reviews, star ratings, curated editorial banners, or screenshot carousels.
+- **Always-resident background daemon:** Veloce should never consume memory when closed; D-Bus activation and an optional `systemd --user` timer cover background needs.
+- **Synaptic-style multi-pane flag tables:** Keep power-user DNF capability behind clean Libadwaita ergonomics rather than dense legacy UI tables.

@@ -1,77 +1,81 @@
-# Veloce
+<div align="center">
+  <img src="data/icons/hicolor/scalable/apps/io.github.veloce.App.svg" width="88" height="88" alt="Veloce icon">
+  <h1>Veloce</h1>
+  <p><strong>A fast, GNOME-native RPM package manager for Fedora built on DNF5.</strong></p>
+  <p>
+    <a href="#install">Install</a> ·
+    <a href="#build-from-source">Build from Source</a> ·
+    <a href="ARCHITECTURE.md">Architecture</a> ·
+    <a href="ROADMAP.md">Roadmap</a>
+  </p>
+</div>
 
-A fast, clean **GTK4 + Libadwaita** RPM package manager for Fedora built in Rust on top of **`dnf5daemon-server`**, designed to sit cleanly alongside **Bazaar** and **Warehouse** on GNOME.
+---
 
-## Design Goals
+Veloce is a lightweight **GTK4 + Libadwaita** frontend for Fedora's `dnf5daemon-server`, designed for users who want a clean GUI for RPM packages alongside **Bazaar** or **Warehouse** for Flatpaks.
 
-- **GNOME-native & bloat-free:** Pure Rust + GTK4 + Libadwaita + `zbus`. Zero Qt dependencies, zero Python runtime overhead, and no Flatpak duplication.
-- **Warehouse/Bazaar ergonomics:** Top `AdwViewSwitcher` tabs (`Search`, `Updates`, `Installed`, `Repos`) + push `AdwNavigationPage` package details.
-- **Low-noise defaults:**
-  - **Installed** defaults to user-installed packages (`reason == "user"`), hiding auto-pulled library dependencies behind a toggle.
-  - **Search** ranks applications and CLI tools above `-devel`, `-doc`, and shared library packages, with an **All RPMs** toggle when you need them.
-- **Hybrid workflow:** Immediate 1-click install/remove with a dependency-preview confirmation dialog by default, plus a toggleable **Queue Mode** to batch mixed installs/removals/upgrades into a single transaction.
-- **DNF5-native backend:** Communicates with `dnf5daemon-server` over D-Bus (`org.rpm.dnf.v0`) using `list_fd` pipe streaming for large package queries, structured progress signals, and built-in Polkit authorization.
+## Highlights
 
-## Fedora System Prerequisites
+- **GNOME-native & lightweight:** Written in pure Rust with GTK4, Libadwaita, and `zbus`—no Qt runtime, no Python overhead, and no always-resident background daemon.
+- **RPM-only focus:** Manage **Search**, **Updates**, **Installed**, and **Repos** (including COPR repositories) without Flatpak duplication.
+- **Low-noise defaults:** **Installed** focuses on user-installed packages (`reason == "user"`), and **Search** prioritizes apps and CLI tools above `-devel`, `-doc`, and shared libraries—with one-click toggles when you want all RPMs.
+- **Immediate or Queue Mode:** Apply 1-click installs/removals/updates with a full dependency and disk-delta preview, or toggle **Queue Mode** to batch mixed changes into one DNF5 transaction.
+- **Direct DNF5 integration:** Uses `dnf5daemon-server` (`org.rpm.dnf.v0`) with `list_fd` pipe streaming, live download progress, cancellable transactions, and native Polkit authorization.
 
-Install the Rust toolchain and GTK4/Libadwaita development headers:
+## Install
+
+### Option 1: GitHub Releases (Recommended)
+
+Download the latest release tarball and checksum from the [Releases](https://github.com/dev-Aatif/Veloce/releases) page, then install for your user:
+
+```bash
+mkdir veloce-release
+tar -xzf veloce-v*-linux.tar.gz -C veloce-release
+cd veloce-release
+./install.sh
+```
+
+> Make sure `dnf5daemon-server` is installed on Fedora (it activates on demand over D-Bus):
+>
+> ```bash
+> sudo dnf install dnf5daemon-server
+> ```
+
+### Option 2: Build from Source
+
+Install the Rust toolchain and GTK4 / Libadwaita development headers on Fedora:
 
 ```bash
 sudo dnf install rust cargo gcc pkg-config gtk4-devel libadwaita-devel dnf5daemon-server
 ```
 
-Make sure `dnf5daemon-server` is available (it activates on-demand via D-Bus on Fedora):
+Clone the repository and run the local installer (builds in release mode and installs the binary, `.desktop` launcher, and icon to `~/.local`):
 
 ```bash
-systemctl status dnf5daemon-server || true
+git clone https://github.com/dev-Aatif/Veloce.git
+cd Veloce
+bash scripts/install-local.sh
 ```
 
-## Build & Run
+To run directly during development without installing:
 
 ```bash
-cargo check
 cargo test
 cargo run
 ```
 
-## Install Locally (Desktop Entry & Icon)
+## Updating Veloce
 
-```bash
-bash scripts/install-local.sh
-```
+When installed in a user-writable location (such as `~/.local/bin/veloce`), Veloce can check [GitHub Releases](https://github.com/dev-Aatif/Veloce/releases) automatically on startup (configurable in **Preferences**) or manually from **☰ → Check for Veloce Updates**, verify the `.sha256` checksum, and update in place.
 
-## Self-Updating Veloce
+### Optional: Update Notifications
 
-Veloce checks `dev-Aatif/Veloce` on GitHub Releases (customizable via `VELOCE_UPDATE_REPO=owner/repo`) on startup (toggleable in **Preferences**) or manually via **☰ → Check for Veloce Updates**. When installed in a user-writable path such as `~/.local/bin/veloce`, Veloce can verify the `.sha256` checksum, replace the binary in place, and restart automatically.
+Open **☰ → Preferences → Update Notifications** and choose **Once a day**, **Once a week**, or **Once a month** (default: **Off**). Veloce installs a `systemd --user` timer that runs a small `dnf5 check-update` script in the background and sends a desktop notification (with an **Open Veloce** button where supported) when updates are available. Nothing stays resident, and choosing **Off** removes the timer and script again.
 
-## Packaging & Releasing
+Requires `systemd --user` and `notify-send` (`libnotify`). Files managed by Veloce: `~/.config/systemd/user/veloce-update-check.{service,timer}` and `~/.local/share/veloce/veloce-check-updates.sh`.
 
-Build a release tarball + SHA-256 checksum in `dist/`:
+## Documentation & License
 
-```bash
-bash scripts/package-release.sh
-```
-
-Pushing a version tag (`v*`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to test, package, and attach the Fedora release archive to GitHub Releases.
-
-## Optional: Lightweight Update Notification Timer
-
-Copy the user systemd units in `data/systemd/` to get periodic desktop notifications when RPM updates are available—without running a background store daemon:
-
-```bash
-mkdir -p ~/.config/systemd/user ~/.local/bin
-cp scripts/veloce-check-updates.sh ~/.local/bin/veloce-check-updates
-chmod +x ~/.local/bin/veloce-check-updates
-cp data/systemd/veloce-update-check.{service,timer} ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now veloce-update-check.timer
-```
-
-## Project Layout
-
-- `src/model.rs` — Package/Repo domain models, smart noise filtering, search ranking, and queue state (+ unit tests).
-- `src/dbus/mod.rs` — `zbus` proxy definitions matching `/usr/share/dbus-1/interfaces/org.rpm.dnf.v0.*.xml`.
-- `src/backend.rs` — Async Tokio worker managing the `dnf5daemon` session, `list_fd` JSON pipe streaming, transaction resolution/execution, and `pkexec dnf5 copr`.
-- `src/updater.rs` — GitHub Releases update checker, SHA-256 verification, and atomic user-binary replacement.
-- `src/ui/` — Libadwaita UI (`VeloceWindow`, `PackageRow`, `DetailPage`, `TransactionDialog`).
-- `ARCHITECTURE.md` — Full architecture and D-Bus flow documentation.
+- [Architecture](ARCHITECTURE.md) — Threading model, `dnf5daemon` D-Bus protocol, and ranking/queue rules.
+- [Roadmap](ROADMAP.md) — Release channel strategy (`GitHub Releases`, `Fedora COPR`) and upcoming milestones.
+- Licensed under **GPL-3.0-or-later**.

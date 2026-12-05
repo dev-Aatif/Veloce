@@ -9,7 +9,7 @@ version="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
 arch="$(uname -m)"
 archive_name="veloce-v${version}-${arch}-linux.tar.gz"
 
-cargo build --release
+cargo build --release --locked
 
 stage_dir="$(mktemp -d)"
 trap 'rm -rf "$stage_dir"' EXIT

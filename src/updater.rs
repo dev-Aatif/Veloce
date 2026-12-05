@@ -98,10 +98,61 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
-pub fn is_trusted_github_asset_url(url: &str) -> bool {
-    url.starts_with("https://github.com/")
-        || url.starts_with("https://objects.githubusercontent.com/")
-        || url.starts_with("https://release-assets.githubusercontent.com/")
+/// Accepts only release-asset URLs that live under `https://github.com/{slug}/releases/download/`.
+/// GitHub owner/repo names are case-insensitive, so the prefix is compared case-insensitively.
+pub fn is_trusted_release_asset_url(url: &str, slug: &str) -> bool {
+    let prefix = format!("https://github.com/{slug}/releases/download/");
+    has_prefix_ignore_ascii_case(url, &prefix) && !url.contains("..")
+}
+
+/// Accepts only release pages under `https://github.com/{slug}/`.
+pub fn is_trusted_release_page_url(url: &str, slug: &str) -> bool {
+    has_prefix_ignore_ascii_case(url, &format!("https://github.com/{slug}/"))
+}
+
+fn has_prefix_ignore_ascii_case(value: &str, prefix: &str) -> bool {
+    value
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+/// Hardened curl flags: HTTPS only (including redirects), bounded redirect chain, fail on HTTP errors.
+const CURL_SAFE_ARGS: [&str; 7] = [
+    "-fsSL",
+    "--proto",
+    "=https",
+    "--proto-redir",
+    "=https",
+    "--max-redirs",
+    "5",
+];
+
+/// Returns the real on-disk path of the running executable.
+///
+/// After a self-update the old inode is unlinked, so on Linux `current_exe()` reports
+/// `/path/veloce (deleted)`; strip that suffix so restart and later updates use the real path.
+pub fn current_exe_path() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(|p| strip_deleted_suffix(&p))
+}
+
+pub fn strip_deleted_suffix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    match raw.strip_suffix(" (deleted)") {
+        Some(stripped) => PathBuf::from(stripped),
+        None => path.to_path_buf(),
+    }
+}
+
+/// Starts a fresh Veloce process that waits briefly before launching, so the current instance
+/// can release its single-instance D-Bus name first (otherwise the new process would just
+/// forward `activate` to the dying instance and exit).
+pub fn spawn_restart(exe: &Path) -> std::io::Result<()> {
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg("sleep 1; exec \"$0\"")
+        .arg(exe)
+        .spawn()
+        .map(|_| ())
 }
 
 pub async fn check_for_app_update() -> Result<AppUpdateInfo> {
@@ -111,8 +162,8 @@ pub async fn check_for_app_update() -> Result<AppUpdateInfo> {
     let ua = format!("Veloce/{current}");
 
     let output = Command::new("curl")
+        .args(CURL_SAFE_ARGS)
         .args([
-            "-fsSL",
             "--max-time",
             "15",
             "-A",
@@ -145,18 +196,20 @@ pub async fn check_for_app_update() -> Result<AppUpdateInfo> {
         .iter()
         .find(|a| a.name == preferred_name)
         .or_else(|| release.assets.iter().find(|a| a.name.ends_with(&fallback_suffix)))
-        .filter(|a| is_trusted_github_asset_url(&a.browser_download_url));
+        .filter(|a| is_trusted_release_asset_url(&a.browser_download_url, &slug));
 
     let sha_asset = archive_asset.and_then(|arch_a| {
         let sha_name = format!("{}.sha256", arch_a.name);
         release
             .assets
             .iter()
-            .find(|a| a.name == sha_name && is_trusted_github_asset_url(&a.browser_download_url))
+            .find(|a| {
+                a.name == sha_name && is_trusted_release_asset_url(&a.browser_download_url, &slug)
+            })
     });
 
     let is_newer = is_newer_version(&current, &release.tag_name);
-    let html_url = if is_trusted_github_asset_url(&release.html_url) {
+    let html_url = if is_trusted_release_page_url(&release.html_url, &slug) {
         release.html_url
     } else {
         release_page_url()
@@ -168,7 +221,10 @@ pub async fn check_for_app_update() -> Result<AppUpdateInfo> {
         is_newer,
         html_url,
         notes: release.body,
-        download_url: archive_asset.map(|a| a.browser_download_url.clone()),
+        // One-click install is only offered when a checksum asset accompanies the archive.
+        download_url: archive_asset
+            .filter(|_| sha_asset.is_some())
+            .map(|a| a.browser_download_url.clone()),
         sha256_url: sha_asset.map(|a| a.browser_download_url.clone()),
     })
 }
@@ -178,16 +234,21 @@ pub async fn install_app_update(
     sha256_url: Option<&str>,
     version: &str,
 ) -> Result<String> {
-    if !is_trusted_github_asset_url(download_url) {
+    let slug = repo_slug();
+    if !is_trusted_release_asset_url(download_url, &slug) {
         return Err(anyhow!("Untrusted download URL rejected"));
     }
-    if let Some(sha) = sha256_url
-        && !is_trusted_github_asset_url(sha)
-    {
+    let sha_url = sha256_url.ok_or_else(|| {
+        anyhow!(
+            "This release has no SHA-256 checksum, so Veloce will not install it automatically. \
+             Download it manually from the release page."
+        )
+    })?;
+    if !is_trusted_release_asset_url(sha_url, &slug) {
         return Err(anyhow!("Untrusted checksum URL rejected"));
     }
 
-    let exe_path = std::env::current_exe().context("cannot determine current executable path")?;
+    let exe_path = current_exe_path().context("cannot determine current executable path")?;
     let exe_dir = exe_path
         .parent()
         .ok_or_else(|| anyhow!("invalid executable directory"))?;
@@ -213,8 +274,8 @@ pub async fn install_app_update(
 
     let ua = format!("Veloce/{}", env!("CARGO_PKG_VERSION"));
     let dl_out = Command::new("curl")
+        .args(CURL_SAFE_ARGS)
         .args([
-            "-fsSL",
             "--max-time",
             "180",
             "-A",
@@ -234,11 +295,11 @@ pub async fn install_app_update(
         return Err(anyhow!("Download failed: {stderr}"));
     }
 
-    if let Some(sha_url) = sha256_url {
+    {
         let sha_path = temp_root.join("veloce-update.sha256");
         let sha_out = Command::new("curl")
+            .args(CURL_SAFE_ARGS)
             .args([
-                "-fsSL",
                 "--max-time",
                 "30",
                 "-A",
@@ -356,7 +417,11 @@ fn refresh_user_desktop_assets(extract_dir: &Path, exe_path: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_newer_version, is_trusted_github_asset_url, is_valid_repo_slug, parse_semver};
+    use super::{
+        is_newer_version, is_trusted_release_asset_url, is_trusted_release_page_url,
+        is_valid_repo_slug, parse_semver, strip_deleted_suffix,
+    };
+    use std::path::Path;
 
     #[test]
     fn compares_semver_tags_correctly() {
@@ -371,16 +436,49 @@ mod tests {
     }
 
     #[test]
-    fn validates_github_urls_and_slugs() {
+    fn validates_repo_slugs() {
         assert!(is_valid_repo_slug("dev-Aatif/Veloce"));
         assert!(!is_valid_repo_slug("bad/slug/extra"));
-        assert!(is_trusted_github_asset_url(
-            "https://github.com/dev-Aatif/Veloce/releases/download/v0.1.0/veloce.tar.gz"
+    }
+
+    #[test]
+    fn pins_asset_urls_to_configured_repo() {
+        let slug = "dev-Aatif/Veloce";
+        assert!(is_trusted_release_asset_url(
+            "https://github.com/dev-Aatif/Veloce/releases/download/v0.1.0/veloce.tar.gz",
+            slug
         ));
-        assert!(is_trusted_github_asset_url(
-            "https://objects.githubusercontent.com/github-production-release-asset/123"
+        assert!(is_trusted_release_asset_url(
+            "https://github.com/dev-aatif/veloce/releases/download/v0.1.0/veloce.tar.gz",
+            slug
         ));
-        assert!(!is_trusted_github_asset_url("http://github.com/insecure"));
-        assert!(!is_trusted_github_asset_url("https://evil.example.com/a.tar.gz"));
+        // Another GitHub repo, wrong scheme, foreign host and traversal are all rejected.
+        assert!(!is_trusted_release_asset_url(
+            "https://github.com/evil/Veloce/releases/download/v0.1.0/veloce.tar.gz",
+            slug
+        ));
+        assert!(!is_trusted_release_asset_url("http://github.com/dev-Aatif/Veloce/releases/download/v1/a", slug));
+        assert!(!is_trusted_release_asset_url("https://evil.example.com/a.tar.gz", slug));
+        assert!(!is_trusted_release_asset_url(
+            "https://github.com/dev-Aatif/Veloce/releases/download/../../../evil/x",
+            slug
+        ));
+        assert!(is_trusted_release_page_url(
+            "https://github.com/dev-Aatif/Veloce/releases/tag/v0.1.0",
+            slug
+        ));
+        assert!(!is_trusted_release_page_url("https://github.com/evil/Veloce/releases", slug));
+    }
+
+    #[test]
+    fn strips_deleted_suffix_from_replaced_executable_path() {
+        assert_eq!(
+            strip_deleted_suffix(Path::new("/home/u/.local/bin/veloce (deleted)")),
+            Path::new("/home/u/.local/bin/veloce")
+        );
+        assert_eq!(
+            strip_deleted_suffix(Path::new("/home/u/.local/bin/veloce")),
+            Path::new("/home/u/.local/bin/veloce")
+        );
     }
 }

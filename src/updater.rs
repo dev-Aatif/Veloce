@@ -1,11 +1,37 @@
 use crate::model::AppUpdateInfo;
 use anyhow::{Context, Result, anyhow};
+use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
 const DEFAULT_GITHUB_REPO: &str = "dev-Aatif/Veloce";
+/// Optional compile-time fallback public key (`RW...`) once a release signing keypair is generated.
+/// Can also be supplied at build time via `VELOCE_MINISIGN_PUBKEY`.
+const DEFAULT_MINISIGN_PUBKEY: Option<&str> =
+    Some("RWSYiz16jlKKWpvOcp7k1XyQQlGIsL83wyrRbRApZ3eobe2jnZdAFiKo");
+
+pub fn configured_minisign_pubkey() -> Option<&'static str> {
+    option_env!("VELOCE_MINISIGN_PUBKEY")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(DEFAULT_MINISIGN_PUBKEY)
+}
+
+pub fn verify_minisign_signature(
+    pubkey_b64: &str,
+    archive_bytes: &[u8],
+    signature_text: &str,
+) -> Result<()> {
+    let pk = PublicKey::from_base64(pubkey_b64.trim())
+        .map_err(|e| anyhow!("invalid minisign public key: {e:?}"))?;
+    let sig = Signature::decode(signature_text)
+        .map_err(|e| anyhow!("invalid minisign signature file: {e:?}"))?;
+    pk.verify(archive_bytes, &sig, true)
+        .map_err(|e| anyhow!("minisign signature verification failed: {e:?}"))?;
+    Ok(())
+}
 
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {
@@ -200,13 +226,20 @@ pub async fn check_for_app_update() -> Result<AppUpdateInfo> {
 
     let sha_asset = archive_asset.and_then(|arch_a| {
         let sha_name = format!("{}.sha256", arch_a.name);
-        release
-            .assets
-            .iter()
-            .find(|a| {
-                a.name == sha_name && is_trusted_release_asset_url(&a.browser_download_url, &slug)
-            })
+        release.assets.iter().find(|a| {
+            a.name == sha_name && is_trusted_release_asset_url(&a.browser_download_url, &slug)
+        })
     });
+
+    let sig_asset = archive_asset.and_then(|arch_a| {
+        let sig_name = format!("{}.minisig", arch_a.name);
+        release.assets.iter().find(|a| {
+            a.name == sig_name && is_trusted_release_asset_url(&a.browser_download_url, &slug)
+        })
+    });
+
+    let requires_sig = configured_minisign_pubkey().is_some();
+    let has_required_verification = sha_asset.is_some() && (!requires_sig || sig_asset.is_some());
 
     let is_newer = is_newer_version(&current, &release.tag_name);
     let html_url = if is_trusted_release_page_url(&release.html_url, &slug) {
@@ -221,17 +254,19 @@ pub async fn check_for_app_update() -> Result<AppUpdateInfo> {
         is_newer,
         html_url,
         notes: release.body,
-        // One-click install is only offered when a checksum asset accompanies the archive.
+        // One-click install is only offered when required verification assets accompany the archive.
         download_url: archive_asset
-            .filter(|_| sha_asset.is_some())
+            .filter(|_| has_required_verification)
             .map(|a| a.browser_download_url.clone()),
         sha256_url: sha_asset.map(|a| a.browser_download_url.clone()),
+        minisig_url: sig_asset.map(|a| a.browser_download_url.clone()),
     })
 }
 
 pub async fn install_app_update(
     download_url: &str,
     sha256_url: Option<&str>,
+    minisig_url: Option<&str>,
     version: &str,
 ) -> Result<String> {
     let slug = repo_slug();
@@ -247,6 +282,22 @@ pub async fn install_app_update(
     if !is_trusted_release_asset_url(sha_url, &slug) {
         return Err(anyhow!("Untrusted checksum URL rejected"));
     }
+
+    let pubkey = configured_minisign_pubkey();
+    let sig_url = match (pubkey, minisig_url) {
+        (Some(_), None) => {
+            return Err(anyhow!(
+                "This release has no minisign signature (.minisig), so Veloce will not install it automatically."
+            ));
+        }
+        (_, Some(url)) => {
+            if !is_trusted_release_asset_url(url, &slug) {
+                return Err(anyhow!("Untrusted signature URL rejected"));
+            }
+            Some(url)
+        }
+        (None, None) => None,
+    };
 
     let exe_path = current_exe_path().context("cannot determine current executable path")?;
     let exe_dir = exe_path
@@ -346,6 +397,34 @@ pub async fn install_app_update(
         }
     }
 
+    if let (Some(pk), Some(s_url)) = (pubkey, sig_url) {
+        let sig_path = temp_root.join("veloce-update.tar.gz.minisig");
+        let sig_out = Command::new("curl")
+            .args(CURL_SAFE_ARGS)
+            .args([
+                "--max-time",
+                "30",
+                "-A",
+                &ua,
+                "-o",
+                sig_path
+                    .to_str()
+                    .ok_or_else(|| anyhow!("invalid signature path"))?,
+                s_url,
+            ])
+            .output()
+            .await
+            .context("failed to download minisign signature")?;
+        if !sig_out.status.success() {
+            return Err(anyhow!("Failed to download minisign signature"));
+        }
+        let sig_text = std::fs::read_to_string(&sig_path)
+            .context("failed to read downloaded minisign signature")?;
+        let archive_bytes = std::fs::read(&archive_path)
+            .context("failed to read downloaded archive for signature verification")?;
+        verify_minisign_signature(pk, &archive_bytes, &sig_text)?;
+    }
+
     let tar_out = Command::new("tar")
         .args([
             "-xzf",
@@ -419,7 +498,7 @@ fn refresh_user_desktop_assets(extract_dir: &Path, exe_path: &Path) {
 mod tests {
     use super::{
         is_newer_version, is_trusted_release_asset_url, is_trusted_release_page_url,
-        is_valid_repo_slug, parse_semver, strip_deleted_suffix,
+        is_valid_repo_slug, parse_semver, strip_deleted_suffix, verify_minisign_signature,
     };
     use std::path::Path;
 
@@ -480,5 +559,20 @@ mod tests {
             strip_deleted_suffix(Path::new("/home/u/.local/bin/veloce")),
             Path::new("/home/u/.local/bin/veloce")
         );
+    }
+
+    #[test]
+    fn verifies_valid_minisign_signature_and_rejects_tampering() {
+        const PUBKEY: &str = "RWRWRUxPQ0UwMcoEuph3NBu0HDny+eNWuecN9hchh5Qr4qp/5aoWwguY";
+        const SIG: &str = "\
+untrusted comment: test signature\n\
+RURWRUxPQ0UwMd5BsXXUmloQPvIzOjgLRFs72A4ERDKVsX+ejXnhL+Y1XjXmYyD1nG69MnsI65VGbLL3KC3BOybh7Knom8KPRw8=\n\
+trusted comment: veloce test\n\
+QYRbnm80F0AbetY4HzlBmXjQpu2z20XMSPdvYwxOEGwSmdT2DJN5gBB8hcomU4rkHlF+tehznwxi6cMqH66IAQ==\n";
+
+        assert!(verify_minisign_signature(PUBKEY, b"veloce-test-archive", SIG).is_ok());
+        assert!(verify_minisign_signature(PUBKEY, b"veloce-tampered", SIG).is_err());
+        assert!(verify_minisign_signature("not-a-key", b"veloce-test-archive", SIG).is_err());
+        assert!(verify_minisign_signature(PUBKEY, b"veloce-test-archive", "bad sig").is_err());
     }
 }

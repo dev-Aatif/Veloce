@@ -230,6 +230,7 @@ impl BackendWorker {
             AppCommand::InstallAppUpdate {
                 download_url,
                 sha256_url,
+                minisig_url,
                 version,
             } => {
                 let _ = self
@@ -241,6 +242,7 @@ impl BackendWorker {
                 match crate::updater::install_app_update(
                     &download_url,
                     sha256_url.as_deref(),
+                    minisig_url.as_deref(),
                     &version,
                 )
                 .await

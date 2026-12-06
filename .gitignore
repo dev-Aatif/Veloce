@@ -3,3 +3,6 @@
 *.swp
 *~
 .DS_Store
+veloce.key
+veloce.pub
+*.key

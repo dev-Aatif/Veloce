@@ -1738,6 +1738,7 @@ pub fn build_window(
                                 let html_url = info.html_url.clone();
                                 let dl_url = info.download_url.clone();
                                 let sha_url = info.sha256_url.clone();
+                                let sig_url = info.minisig_url.clone();
                                 let version = info.latest_version.clone();
                                 let toast = toast_overlay.clone();
                                 dialog.connect_response(None, move |_, resp| match resp {
@@ -1757,6 +1758,7 @@ pub fn build_window(
                                             send(AppCommand::InstallAppUpdate {
                                                 download_url: url,
                                                 sha256_url: sha_url.clone(),
+                                                minisig_url: sig_url.clone(),
                                                 version: version.clone(),
                                             });
                                         }

@@ -616,6 +616,7 @@ pub struct AppUpdateInfo {
     pub notes: String,
     pub download_url: Option<String>,
     pub sha256_url: Option<String>,
+    pub minisig_url: Option<String>,
 }
 
 /// Commands sent from the GTK4 UI thread to the Tokio backend worker.
@@ -628,6 +629,7 @@ pub enum AppCommand {
     InstallAppUpdate {
         download_url: String,
         sha256_url: Option<String>,
+        minisig_url: Option<String>,
         version: String,
     },
     Search {

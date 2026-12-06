@@ -1,0 +1,64 @@
+name: Bug Report
+description: Report a bug or crash in Veloce
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Veloce! Please fill out the details below so we can reproduce the issue quickly.
+
+  - type: input
+    id: veloce_version
+    attributes:
+      label: Veloce version
+      description: Found in ☰ → About Veloce or `veloce --version` / Preferences
+      placeholder: "e.g. v0.1.2"
+    validations:
+      required: true
+
+  - type: input
+    id: fedora_version
+    attributes:
+      label: Fedora release & desktop environment
+      description: Output of `cat /etc/fedora-release` and your desktop (e.g. GNOME Wayland)
+      placeholder: "e.g. Fedora Linux 43 (Workstation Edition), GNOME 49 Wayland"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: How did you install Veloce?
+      options:
+        - GitHub Release tarball (install.sh)
+        - Built from source (cargo / install-local.sh)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe what you expected to happen and what actually happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Veloce
+        2. Search for '...'
+        3. Click '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Terminal / DNF5 logs
+      description: Run `RUST_LOG=veloce=debug ~/.local/bin/veloce` in a terminal and paste any relevant output.
+      render: shell

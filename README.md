@@ -75,13 +75,26 @@ Veloce is a lightweight **GTK4 + Libadwaita** GUI for Fedora's `dnf5daemon-serve
 
 ## Install
 
-**Requirements:** Fedora **43 or newer** with `dnf5daemon-server` installed:
+**Requirements:** Fedora **43 or newer** with `dnf5daemon-server` (installed automatically when installing via COPR).
+
+### Option 1: Fedora COPR (Recommended)
+
+Install native `.rpm` packages directly from the [gumzilla/veloce](https://copr.fedorainfracloud.org/coprs/gumzilla/veloce/) COPR repository (built for Fedora 43, 44, and 45 on `x86_64` and `aarch64`):
+
+```bash
+sudo dnf copr enable gumzilla/veloce
+sudo dnf install veloce
+```
+
+Updates arrive automatically alongside your regular `dnf upgrade` / Veloce updates.
+
+### Option 2: GitHub Releases (Prebuilt Tarball)
+
+Requires `dnf5daemon-server` installed:
 
 ```bash
 sudo dnf install dnf5daemon-server
 ```
-
-### Option 1: GitHub Releases (Prebuilt Tarball)
 
 Download the latest `veloce-v*-linux.tar.gz`, `.sha256`, and `.minisig` from the [Releases](https://github.com/dev-Aatif/Veloce/releases) page.
 
@@ -102,9 +115,9 @@ cd veloce-release
 ./install.sh
 ```
 
-> **Note:** Prebuilt tarballs are compiled on Fedora 43. If you hit a library mismatch on a newer Fedora release—or prefer building locally—use **Build from Source** below. Native Fedora COPR packages are planned for `v0.2.0`.
+> **Note:** Prebuilt tarballs are compiled on Fedora 43. If you hit a library mismatch on a newer Fedora release—or prefer native system updates—use **Fedora COPR** or **Build from Source**.
 
-### Option 2: Build from Source
+### Option 3: Build from Source
 
 Install the Rust toolchain and GTK4 / Libadwaita development headers on Fedora:
 
@@ -129,7 +142,8 @@ cargo run
 
 ## Updating Veloce
 
-When installed in a user-writable location (such as `~/.local/bin/veloce`), Veloce can check [GitHub Releases](https://github.com/dev-Aatif/Veloce/releases) automatically on startup (enabled by default; toggleable in **Preferences**) or manually from **☰ → Check for Veloce Updates**. Before replacing the binary, Veloce verifies both the **SHA-256 checksum** and the **minisign signature** using the embedded public key.
+- **Fedora COPR installs:** Managed natively by DNF (`sudo dnf upgrade` or through Veloce's **Updates** tab). The built-in GitHub self-updater is compiled out (`--no-default-features`) so `dnf5` owns upgrades cleanly.
+- **GitHub Releases / source installs:** When installed in a user-writable location (such as `~/.local/bin/veloce`), Veloce can check [GitHub Releases](https://github.com/dev-Aatif/Veloce/releases) automatically on startup (enabled by default; toggleable in **Preferences**) or manually from **☰ → Check for Veloce Updates**. Before replacing the binary, Veloce verifies both the **SHA-256 checksum** and the **minisign signature** using the embedded public key.
 
 ### Optional: Update Notifications
 

@@ -18,8 +18,8 @@ Veloce is a **GNOME-native, RPM-only** package manager built with Rust, GTK4, Li
 
 | Channel | Status | Target Milestone | Verdict |
 | :--- | :--- | :--- | :--- |
-| **GitHub Releases** (`.tar.gz` + `install.sh` + `.sha256`) | **Ready now** | `v0.1.0` | **Primary launch channel** for early adopters and real-world daily testing, paired with Veloce's built-in self-updater (`src/updater.rs`). |
-| **Fedora COPR** (native `.rpm`) | Planned next | `v0.2.0` | **Best long-term distribution channel** for Fedora users—no Rust toolchain or GTK4 devel headers needed, and updates integrate natively with `dnf5`. |
+| **GitHub Releases** (`.tar.gz` + `install.sh` + `.sha256`) | **Ready now** | `v0.1.0` | **Secondary channel** for manual tarball installs, paired with Veloce's built-in self-updater (`src/updater.rs`). |
+| **Fedora COPR** (native `.rpm`) | **Live (`gumzilla/veloce`)** | `v0.2.0` | **Primary distribution channel** for Fedora users—no Rust toolchain or GTK4 devel headers needed, and updates integrate natively with `dnf5`. |
 | **`crates.io`** (`cargo install veloce`) | Optional / Low priority | `v0.2.x+` | Requires `rust`, `cargo`, `gcc`, `gtk4-devel`, and `libadwaita-devel` on the user's machine and cannot install `.desktop`, icon, or systemd unit files cleanly. |
 | **Flatpak / Flathub** | **Not planned** | — | Flatpak's sandbox conflicts directly with host `org.rpm.dnf.v0` (`dnf5daemon-server`) access and `pkexec dnf5 copr`. |
 
@@ -52,9 +52,9 @@ Focus on validating Veloce as a daily driver before broadening distribution to C
 
 Target release for broad Fedora adoption:
 
-- **Fedora COPR packaging:**
+- ~~**Fedora COPR packaging:**~~ — shipped (`gumzilla/veloce`):
   - ~~Add `veloce.spec` and AppStream metadata (`data/io.github.veloce.App.metainfo.xml`)~~ — ready: `veloce.spec`, `.copr/Makefile` (vendored SRPM builder), `LICENSE`, AppStream metainfo, and CI dry-run are in place.
-  - Enable the Fedora COPR project and GitHub tag webhook for automated RPM builds on `v*` releases.
+  - ~~Enable the Fedora COPR project and GitHub tag webhook for automated RPM builds on `v*` releases.~~ — live on [gumzilla/veloce](https://copr.fedorainfracloud.org/coprs/gumzilla/veloce/) for Fedora 43, 44, and 45 (`x86_64` and `aarch64`).
 - **Transaction History view:**
   - Surface past DNF5 transactions (installs, upgrades, removals, timestamps, rollback/details context) using `org.rpm.dnf.v0.History`.
   - Include **failed transactions** alongside successful ones, with the full error text easy to copy for sharing or terminal troubleshooting (supplementing DNF5 history with locally captured resolve/transaction error details where DNF5 does not persist them).

@@ -607,6 +607,7 @@ impl TransactionPreview {
 }
 
 /// Release metadata returned when checking GitHub Releases for a newer Veloce version.
+#[cfg(feature = "self-update")]
 #[derive(Debug, Clone)]
 pub struct AppUpdateInfo {
     pub current_version: String,
@@ -623,9 +624,11 @@ pub struct AppUpdateInfo {
 #[derive(Debug, Clone)]
 pub enum AppCommand {
     Reconnect,
+    #[cfg(feature = "self-update")]
     CheckAppUpdate {
         silent: bool,
     },
+    #[cfg(feature = "self-update")]
     InstallAppUpdate {
         download_url: String,
         sha256_url: Option<String>,
@@ -707,10 +710,12 @@ pub enum AppEvent {
         rpm_applied: bool,
         message: String,
     },
+    #[cfg(feature = "self-update")]
     AppUpdateResult {
         silent: bool,
         result: Result<AppUpdateInfo, String>,
     },
+    #[cfg(feature = "self-update")]
     AppUpdateFinished {
         success: bool,
         message: String,

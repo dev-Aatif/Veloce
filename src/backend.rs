@@ -216,6 +216,7 @@ impl BackendWorker {
                     }
                 }
             }
+            #[cfg(feature = "self-update")]
             AppCommand::CheckAppUpdate { silent } => {
                 let evt = self.evt_tx.clone();
                 tokio::spawn(async move {
@@ -227,6 +228,7 @@ impl BackendWorker {
                         .await;
                 });
             }
+            #[cfg(feature = "self-update")]
             AppCommand::InstallAppUpdate {
                 download_url,
                 sha256_url,

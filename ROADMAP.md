@@ -25,7 +25,7 @@ Veloce is a **GNOME-native, RPM-only** package manager built with Rust, GTK4, Li
 
 ### Packaging Readiness Note for COPR
 
-Before shipping a COPR `.rpm`, Veloce's GitHub self-updater (`src/updater.rs`) should be gated behind a Cargo feature flag (for example `default = ["self-update"]`). That keeps automatic self-updates enabled for GitHub tarball installs while allowing RPM/COPR builds (`--no-default-features`) to let `dnf5` own upgrades cleanly.
+Veloce's GitHub self-updater (`src/updater.rs`) is gated behind `default = ["self-update"]` in `Cargo.toml`. GitHub tarball installs keep self-updates enabled, while RPM/COPR builds pass `--no-default-features` so `dnf5` owns upgrades cleanly.
 
 ---
 
@@ -44,7 +44,7 @@ Before shipping a COPR `.rpm`, Veloce's GitHub self-updater (`src/updater.rs`) s
 Focus on validating Veloce as a daily driver before broadening distribution to COPR:
 
 - **Live `Goal::cancel` edge cases:** Verify cancellation behavior across both the DNF download phase and the post-download RPM scriptlet/install boundary on Fedora.
-- **Cargo `self-update` feature gate:** Isolate `src/updater.rs` behind `#[cfg(feature = "self-update")]` so future RPM/COPR builds cleanly defer upgrades to `dnf5`.
+- ~~Cargo `self-update` feature gate~~ — shipped: `src/updater.rs` and `minisign-verify` are isolated behind `#[cfg(feature = "self-update")]` so RPM/COPR builds (`--no-default-features`) defer upgrades to `dnf5`.
 - **Responsive layout & error copy polish:** Improve narrow-window header/action-bar wrapping and translate raw D-Bus/Polkit error strings into clearer user-facing messages.
 - **Expanded unit test coverage (`src/model.rs`):** Add targeted unit tests for `Package::display_version`, `format_bytes`, `contains_ascii_icase`, and `TransactionPreview` action breakdown for `Downgrade` and `Reinstall`.
 
@@ -53,10 +53,11 @@ Focus on validating Veloce as a daily driver before broadening distribution to C
 Target release for broad Fedora adoption:
 
 - **Fedora COPR packaging:**
-  - Add `veloce.spec` and AppStream metadata (`data/io.github.veloce.App.metainfo.xml`).
-  - Automate COPR source/SRPM builds on tagged releases (`v*`).
+  - ~~Add `veloce.spec` and AppStream metadata (`data/io.github.veloce.App.metainfo.xml`)~~ — ready: `veloce.spec`, `.copr/Makefile` (vendored SRPM builder), `LICENSE`, AppStream metainfo, and CI dry-run are in place.
+  - Enable the Fedora COPR project and GitHub tag webhook for automated RPM builds on `v*` releases.
 - **Transaction History view:**
   - Surface past DNF5 transactions (installs, upgrades, removals, timestamps, rollback/details context) using `org.rpm.dnf.v0.History`.
+  - Include **failed transactions** alongside successful ones, with the full error text easy to copy for sharing or terminal troubleshooting (supplementing DNF5 history with locally captured resolve/transaction error details where DNF5 does not persist them).
 - **Local `.rpm` file support:**
   - Accept local `.rpm` paths via CLI argument and `MimeType=application/x-rpm;` in `data/io.github.veloce.App.desktop`, resolving dependencies through `Rpm::install` + `TransactionPreview`.
 - **Non-blocking background refreshes:**

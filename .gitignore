@@ -1,8 +1,35 @@
+# Rust & release build outputs
 /target
 /dist
-*.swp
-*~
-.DS_Store
+/vendor
+/.cargo/
+
+# Packaging & release artifacts
+*.rpm
+*.src.rpm
+*.tar.gz
+*.tar.xz
+*.sha256
+*.minisig
+
+# Secrets, signing keys & local env
 veloce.key
 veloce.pub
 *.key
+*.pem
+.env
+.env.*
+!.env.example
+
+# Internal audit & local tooling
+/.audit/
+/graphify-out/
+/test/COPR.md
+
+# Editor & OS junk
+*.swp
+*.swo
+*~
+.DS_Store
+.vscode/
+.idea/

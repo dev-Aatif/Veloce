@@ -7,6 +7,10 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/dev-Aatif/Veloce"
 homepage = "https://github.com/dev-Aatif/Veloce"
 
+[features]
+default = ["self-update"]
+self-update = ["dep:minisign-verify"]
+
 [dependencies]
 adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
@@ -19,4 +23,4 @@ async-channel = "2"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-minisign-verify = "0.3.0"
+minisign-verify = { version = "0.3.0", optional = true }

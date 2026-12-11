@@ -2,10 +2,12 @@ pub mod detail_page;
 pub mod package_row;
 pub mod transaction_dialog;
 
+#[cfg(feature = "self-update")]
+use crate::model::truncate_with_ellipsis;
 use crate::model::{
-    AppCommand, AppEvent, AppSettings, Package, PendingQueue, QueueAction, RepoInfo,
-    NotifyInterval, contains_ascii_icase, format_fingerprint, humanize_error, is_valid_copr_slug, package_spec,
-    pluralize, truncate_with_ellipsis,
+    AppCommand, AppEvent, AppSettings, NotifyInterval, Package, PendingQueue, QueueAction, RepoInfo,
+    contains_ascii_icase, format_fingerprint, humanize_error, is_valid_copr_slug, package_spec,
+    pluralize,
 };
 use adw::gtk;
 use adw::prelude::*;
@@ -40,6 +42,7 @@ struct UiState {
     prepare_in_progress: bool,
     last_prepared_from_queue: bool,
     repos_loaded_once: bool,
+    #[cfg(feature = "self-update")]
     app_update_checked: bool,
     compact_rows: bool,
     updates_loaded: bool,
@@ -257,6 +260,7 @@ pub fn build_window(
 
     let primary_menu = gtk::gio::Menu::new();
     primary_menu.append(Some("Refresh Metadata"), Some("win.refresh"));
+    #[cfg(feature = "self-update")]
     primary_menu.append(Some("Check for Veloce Updates"), Some("win.check-app-update"));
     primary_menu.append(Some("Preferences"), Some("win.preferences"));
     primary_menu.append(Some("About Veloce"), Some("win.about"));
@@ -712,6 +716,7 @@ pub fn build_window(
         });
         window.add_action(&act_prefs);
     }
+    #[cfg(feature = "self-update")]
     {
         let send_upd = send_cmd.clone();
         let toast_upd = toast_overlay.clone();
@@ -1385,17 +1390,22 @@ pub fn build_window(
                         send_cmd(AppCommand::LoadRepos);
                         send_cmd(AppCommand::LoadUpdates);
                         send_cmd(AppCommand::LoadInstalled);
-                        let should_check_app = {
-                            let mut st = state.borrow_mut();
-                            if st.settings.check_app_updates_on_startup && !st.app_update_checked {
-                                st.app_update_checked = true;
-                                true
-                            } else {
-                                false
+                        #[cfg(feature = "self-update")]
+                        {
+                            let should_check_app = {
+                                let mut st = state.borrow_mut();
+                                if st.settings.check_app_updates_on_startup
+                                    && !st.app_update_checked
+                                {
+                                    st.app_update_checked = true;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if should_check_app {
+                                send_cmd(AppCommand::CheckAppUpdate { silent: true });
                             }
-                        };
-                        if should_check_app {
-                            send_cmd(AppCommand::CheckAppUpdate { silent: true });
                         }
                     }
                     AppEvent::BackendDisconnected(msg) => {
@@ -1691,6 +1701,7 @@ pub fn build_window(
                             }
                         }
                     }
+                    #[cfg(feature = "self-update")]
                     AppEvent::AppUpdateResult { silent, result } => match result {
                         Err(err) => {
                             if !silent {
@@ -1769,6 +1780,7 @@ pub fn build_window(
                             }
                         }
                     },
+                    #[cfg(feature = "self-update")]
                     AppEvent::AppUpdateFinished { success, message } => {
                         if !success {
                             show_error(&toast_overlay, &message);
@@ -1922,22 +1934,34 @@ fn show_preferences_dialog(
     let app_group = adw::PreferencesGroup::builder()
         .title("Veloce Application")
         .build();
-    let startup_upd_row = adw::SwitchRow::builder()
-        .title("Check for Veloce Updates on Startup")
-        .subtitle("Notify when a newer GitHub Release is available")
-        .active(settings.check_app_updates_on_startup)
-        .build();
-    let check_upd_row = adw::ActionRow::builder()
-        .title(format!("Version v{}", env!("CARGO_PKG_VERSION")))
-        .subtitle("Check dev-Aatif/Veloce releases on GitHub")
-        .build();
-    let check_upd_btn = gtk::Button::builder()
-        .label("Check for Updates")
-        .valign(gtk::Align::Center)
-        .build();
-    check_upd_row.add_suffix(&check_upd_btn);
-    app_group.add(&startup_upd_row);
-    app_group.add(&check_upd_row);
+    #[cfg(feature = "self-update")]
+    let (startup_upd_row, check_upd_btn) = {
+        let startup_upd_row = adw::SwitchRow::builder()
+            .title("Check for Veloce Updates on Startup")
+            .subtitle("Notify when a newer GitHub Release is available")
+            .active(settings.check_app_updates_on_startup)
+            .build();
+        let check_upd_row = adw::ActionRow::builder()
+            .title(format!("Version v{}", env!("CARGO_PKG_VERSION")))
+            .subtitle("Check dev-Aatif/Veloce releases on GitHub")
+            .build();
+        let check_upd_btn = gtk::Button::builder()
+            .label("Check for Updates")
+            .valign(gtk::Align::Center)
+            .build();
+        check_upd_row.add_suffix(&check_upd_btn);
+        app_group.add(&startup_upd_row);
+        app_group.add(&check_upd_row);
+        (startup_upd_row, check_upd_btn)
+    };
+    #[cfg(not(feature = "self-update"))]
+    {
+        let version_row = adw::ActionRow::builder()
+            .title(format!("Version v{}", env!("CARGO_PKG_VERSION")))
+            .subtitle("Updates managed by your system package manager (DNF)")
+            .build();
+        app_group.add(&version_row);
+    }
 
     let page = adw::PreferencesPage::new();
     page.add(&views_group);
@@ -2058,6 +2082,7 @@ fn show_preferences_dialog(
             });
         });
     }
+    #[cfg(feature = "self-update")]
     {
         let st = state.clone();
         startup_upd_row.connect_active_notify(move |row| {
@@ -2066,6 +2091,7 @@ fn show_preferences_dialog(
             s.settings.save();
         });
     }
+    #[cfg(feature = "self-update")]
     {
         let send = send_cmd.clone();
         let toast = toast_overlay.clone();

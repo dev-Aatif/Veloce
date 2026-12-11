@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.veloce.App</id>
+  <launchable type="desktop-id">io.github.veloce.App.desktop</launchable>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Veloce</name>
+  <summary>Fast, GNOME-native DNF5 package manager for Fedora</summary>
+
+  <developer id="io.github.dev_aatif">
+    <name>Veloce Contributors</name>
+  </developer>
+
+  <description>
+    <p>
+      Veloce is a lightweight GTK4 and Libadwaita front end for Fedora's dnf5daemon-server,
+      designed for clean, transparent RPM package and repository management without store bloat.
+    </p>
+    <ul>
+      <li>Manage Search, Updates, Installed packages, and DNF/COPR repositories in one place.</li>
+      <li>Low-noise defaults focus on user-installed packages and primary applications first.</li>
+      <li>Apply 1-click actions with dependency and disk-delta previews, or batch changes in Queue Mode.</li>
+      <li>Copy ready-to-run dnf5 and rpm commands directly from any package detail page.</li>
+      <li>No always-resident background daemon; dnf5daemon-server activates on demand via D-Bus and Polkit.</li>
+    </ul>
+  </description>
+
+  <url type="homepage">https://github.com/dev-Aatif/Veloce</url>
+  <url type="bugtracker">https://github.com/dev-Aatif/Veloce/issues</url>
+  <url type="vcs-browser">https://github.com/dev-Aatif/Veloce</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Search RPMs with Queue Mode and low-noise filtering</caption>
+      <image>https://raw.githubusercontent.com/dev-Aatif/Veloce/main/docs/screenshots/01-search.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Review available RPM updates and apply with Update All</caption>
+      <image>https://raw.githubusercontent.com/dev-Aatif/Veloce/main/docs/screenshots/02-updates.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Browse user-installed RPMs or toggle all packages</caption>
+      <image>https://raw.githubusercontent.com/dev-Aatif/Veloce/main/docs/screenshots/03-installed.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Enable, disable, and manage DNF and COPR repositories</caption>
+      <image>https://raw.githubusercontent.com/dev-Aatif/Veloce/main/docs/screenshots/04-repos.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Configure default filters, queue behavior, and update notifications</caption>
+      <image>https://raw.githubusercontent.com/dev-Aatif/Veloce/main/docs/screenshots/05-preferences.png</image>
+    </screenshot>
+  </screenshots>
+
+  <categories>
+    <category>System</category>
+    <category>PackageManager</category>
+    <category>GTK</category>
+  </categories>
+
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </recommends>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.1.4" date="2026-12-07">
+      <description>
+        <p>Fix GitHub Actions release workflow syntax.</p>
+      </description>
+    </release>
+    <release version="0.1.3" date="2026-12-07">
+      <description>
+        <p>Add minisign release signing, updated screenshots, and community docs.</p>
+      </description>
+    </release>
+    <release version="0.1.2" date="2026-12-06">
+      <description>
+        <p>Fix clippy lint in repository listing.</p>
+      </description>
+    </release>
+    <release version="0.1.1" date="2026-12-06">
+      <description>
+        <p>Add optional systemd update notifications, copyable commands, humanized errors, and updater hardening.</p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-12-04">
+      <description>
+        <p>Initial public release of Veloce.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -19,16 +19,37 @@ jobs:
     steps:
       - name: Install build dependencies
         run: |
-          dnf install -y rust cargo clippy gcc pkg-config gtk4-devel libadwaita-devel tar gzip minisign
+          dnf install -y \
+            rust cargo clippy gcc pkgconf-pkg-config \
+            gtk4-devel libadwaita-devel desktop-file-utils appstream \
+            tar gzip minisign
 
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Lint (clippy, warnings are errors)
-        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Check Cargo.toml and veloce.spec version sync
+        run: |
+          cargo_ver="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+          spec_ver="$(awk '/^Version:/ { print $2; exit }' veloce.spec)"
+          if [ "$cargo_ver" != "$spec_ver" ]; then
+            echo "Version mismatch: Cargo.toml=$cargo_ver, veloce.spec=$spec_ver" >&2
+            exit 1
+          fi
 
-      - name: Run tests
-        run: cargo test --locked
+      - name: Lint (default and --no-default-features)
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --no-default-features -- -D warnings
+
+      - name: Run tests (default and --no-default-features)
+        run: |
+          cargo test --locked
+          cargo test --locked --no-default-features
+
+      - name: Validate desktop entry and AppStream metainfo
+        run: |
+          desktop-file-validate data/io.github.veloce.App.desktop
+          appstreamcli validate --no-net data/io.github.veloce.App.metainfo.xml
 
       - name: Package release tarball
         run: bash scripts/package-release.sh

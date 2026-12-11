@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-rpm:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:43
+    steps:
+      - name: Install build and packaging dependencies
+        run: |
+          dnf install -y \
+            rust cargo clippy gcc pkgconf-pkg-config \
+            gtk4-devel libadwaita-devel desktop-file-utils appstream \
+            rpm-build make tar xz git
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Cargo.toml and veloce.spec version sync
+        run: |
+          cargo_ver="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+          spec_ver="$(awk '/^Version:/ { print $2; exit }' veloce.spec)"
+          if [ "$cargo_ver" != "$spec_ver" ]; then
+            echo "Version mismatch: Cargo.toml=$cargo_ver, veloce.spec=$spec_ver" >&2
+            exit 1
+          fi
+
+      - name: Lint and test (default self-update enabled)
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Lint and test (RPM mode, --no-default-features)
+        run: |
+          cargo clippy --locked --all-targets --no-default-features -- -D warnings
+          cargo test --locked --no-default-features
+
+      - name: Validate desktop entry and AppStream metainfo
+        run: |
+          desktop-file-validate data/io.github.veloce.App.desktop
+          appstreamcli validate --no-net data/io.github.veloce.App.metainfo.xml
+
+      - name: Build SRPM and RPM dry-run
+        run: |
+          make -f .copr/Makefile srpm outdir="$PWD/dist/srpm"
+          rpmbuild --rebuild --define "_rpmdir $PWD/dist/rpms" dist/srpm/veloce-*.src.rpm

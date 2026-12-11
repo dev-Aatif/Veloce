@@ -22,6 +22,7 @@ install -m 0644 "data/icons/hicolor/scalable/apps/io.github.veloce.App.svg" \
 install -m 0755 "scripts/veloce-check-updates.sh" "${stage_dir}/scripts/veloce-check-updates.sh"
 install -m 0644 "data/systemd/veloce-update-check.service" "${stage_dir}/data/systemd/veloce-update-check.service"
 install -m 0644 "data/systemd/veloce-update-check.timer" "${stage_dir}/data/systemd/veloce-update-check.timer"
+install -m 0644 "LICENSE" "${stage_dir}/LICENSE"
 install -m 0644 "README.md" "${stage_dir}/README.md"
 
 cat >"${stage_dir}/install.sh" <<'EOF'

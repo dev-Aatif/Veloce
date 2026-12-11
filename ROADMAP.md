@@ -46,6 +46,7 @@ Focus on validating Veloce as a daily driver before broadening distribution to C
 - **Live `Goal::cancel` edge cases:** Verify cancellation behavior across both the DNF download phase and the post-download RPM scriptlet/install boundary on Fedora.
 - ~~Cargo `self-update` feature gate~~ — shipped: `src/updater.rs` and `minisign-verify` are isolated behind `#[cfg(feature = "self-update")]` so RPM/COPR builds (`--no-default-features`) defer upgrades to `dnf5`.
 - **Responsive layout & error copy polish:** Improve narrow-window header/action-bar wrapping and translate raw D-Bus/Polkit error strings into clearer user-facing messages.
+- **Queue-action scroll preservation:** Fix `GtkListView` jumping back to the top when queuing/unqueuing items (caused by full `ListStore::splice(0, n_items, ...)` resets in `src/ui/mod.rs`), updating only the affected row or preserving the `ScrolledWindow` adjustment so users can rapidly queue multiple updates or packages in one pass.
 - **Expanded unit test coverage (`src/model.rs`):** Add targeted unit tests for `Package::display_version`, `format_bytes`, `contains_ascii_icase`, and `TransactionPreview` action breakdown for `Downgrade` and `Reinstall`.
 
 ### `v0.2.0` — Fedora COPR & Essential RPM Workflows
@@ -66,6 +67,7 @@ Target release for broad Fedora adoption:
 ### `v0.3.0` — Power-User Polish
 
 - **Downgrade & Reinstall actions:** Expose `Rpm::downgrade` and `Rpm::reinstall` (already defined in `src/dbus/mod.rs`) in `DetailPageHandle` alongside `TransactionPreview` support.
+- **Related & dependency package selection:** When inspecting or selecting a package or dependency, allow users to pick companion/related packages (such as sibling subpackages, optional plugins/docs, or related dependencies) in the same selection/queue action without manually searching each one.
 - **Security & CVE advisory badges:** Query `org.rpm.dnf.v0.Advisory` to highlight security updates and bugfix advisories directly in the **Updates** tab and detail page.
 - ~~In-app systemd timer toggle~~ — shipped: Preferences → Update Notifications (daily / weekly / monthly).
 - **Repos scroll/focus preservation:** Keep list scroll position and keyboard focus stable when toggling repositories in the **Repos** tab.

@@ -216,59 +216,6 @@ impl BackendWorker {
                     }
                 }
             }
-            #[cfg(feature = "self-update")]
-            AppCommand::CheckAppUpdate { silent } => {
-                let evt = self.evt_tx.clone();
-                tokio::spawn(async move {
-                    let result = crate::updater::check_for_app_update()
-                        .await
-                        .map_err(|e| format!("{e:#}"));
-                    let _ = evt
-                        .send(AppEvent::AppUpdateResult { silent, result })
-                        .await;
-                });
-            }
-            #[cfg(feature = "self-update")]
-            AppCommand::InstallAppUpdate {
-                download_url,
-                sha256_url,
-                minisig_url,
-                version,
-            } => {
-                let _ = self
-                    .evt_tx
-                    .send(AppEvent::BusyStatus(Some(format!(
-                        "Downloading Veloce {version}…"
-                    ))))
-                    .await;
-                match crate::updater::install_app_update(
-                    &download_url,
-                    sha256_url.as_deref(),
-                    minisig_url.as_deref(),
-                    &version,
-                )
-                .await
-                {
-                    Ok(message) => {
-                        let _ = self
-                            .evt_tx
-                            .send(AppEvent::AppUpdateFinished {
-                                success: true,
-                                message,
-                            })
-                            .await;
-                    }
-                    Err(err) => {
-                        let _ = self
-                            .evt_tx
-                            .send(AppEvent::AppUpdateFinished {
-                                success: false,
-                                message: format!("{err:#}"),
-                            })
-                            .await;
-                    }
-                }
-            }
             AppCommand::Search {
                 query,
                 include_low_level,

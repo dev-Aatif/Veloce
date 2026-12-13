@@ -44,7 +44,6 @@ pub struct AppSettings {
     pub include_low_level_search: bool,
     pub queue_mode: bool,
     pub default_allow_erasing: bool,
-    pub check_app_updates_on_startup: bool,
     /// Background update-notification schedule (managed through a systemd user timer).
     pub update_notify_interval: NotifyInterval,
 }
@@ -56,7 +55,6 @@ impl Default for AppSettings {
             include_low_level_search: false,
             queue_mode: false,
             default_allow_erasing: false,
-            check_app_updates_on_startup: true,
             update_notify_interval: NotifyInterval::Off,
         }
     }
@@ -606,35 +604,10 @@ impl TransactionPreview {
     }
 }
 
-/// Release metadata returned when checking GitHub Releases for a newer Veloce version.
-#[cfg(feature = "self-update")]
-#[derive(Debug, Clone)]
-pub struct AppUpdateInfo {
-    pub current_version: String,
-    pub latest_version: String,
-    pub is_newer: bool,
-    pub html_url: String,
-    pub notes: String,
-    pub download_url: Option<String>,
-    pub sha256_url: Option<String>,
-    pub minisig_url: Option<String>,
-}
-
 /// Commands sent from the GTK4 UI thread to the Tokio backend worker.
 #[derive(Debug, Clone)]
 pub enum AppCommand {
     Reconnect,
-    #[cfg(feature = "self-update")]
-    CheckAppUpdate {
-        silent: bool,
-    },
-    #[cfg(feature = "self-update")]
-    InstallAppUpdate {
-        download_url: String,
-        sha256_url: Option<String>,
-        minisig_url: Option<String>,
-        version: String,
-    },
     Search {
         query: String,
         include_low_level: bool,
@@ -708,16 +681,6 @@ pub enum AppEvent {
     },
     TransactionFinished {
         rpm_applied: bool,
-        message: String,
-    },
-    #[cfg(feature = "self-update")]
-    AppUpdateResult {
-        silent: bool,
-        result: Result<AppUpdateInfo, String>,
-    },
-    #[cfg(feature = "self-update")]
-    AppUpdateFinished {
-        success: bool,
         message: String,
     },
     Toast(String),
@@ -1199,7 +1162,6 @@ mod tests {
         assert!(!defaults.include_low_level_search);
         assert!(!defaults.queue_mode);
         assert!(!defaults.default_allow_erasing);
-        assert!(defaults.check_app_updates_on_startup);
         assert_eq!(defaults.update_notify_interval, NotifyInterval::Off);
 
         let custom = AppSettings {
@@ -1207,7 +1169,6 @@ mod tests {
             include_low_level_search: true,
             queue_mode: true,
             default_allow_erasing: true,
-            check_app_updates_on_startup: false,
             update_notify_interval: NotifyInterval::Weekly,
         };
         let json = serde_json::to_string(&custom).unwrap();

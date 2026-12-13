@@ -2,7 +2,7 @@
 
 ## Reporting a Vulnerability
 
-If you discover a security issue in Veloce (for example in the self-updater, Polkit/D-Bus handling, or COPR argument handling), **please do not open a public GitHub issue**.
+If you discover a security issue in Veloce (for example in Polkit/D-Bus handling, file/path handling, or COPR argument handling), **please do not open a public GitHub issue**.
 
 Instead, report it privately via **GitHub Security Advisories** (`Security` → `Advisories` → `Report a vulnerability` on [dev-Aatif/Veloce](https://github.com/dev-Aatif/Veloce/security/advisories)).
 
@@ -12,10 +12,8 @@ Instead, report it privately via **GitHub Security Advisories** (`Security` → 
 - Package mutations (`Goal::do_transaction`, `Repo::enable_with_options`, `Repo::disable_with_options`) are authorized by Polkit through `dnf5daemon-server`.
 - COPR enable/remove operations invoke `pkexec dnf5 copr <subcommand> -y -- <owner/project>` with strict slug validation.
 
-## Release Verification
+## Package Distribution & Verification
 
-Prebuilt GitHub Release tarballs are signed with **minisign** and accompanied by `.sha256` checksums:
+Official binary packages are distributed strictly via **Fedora COPR** ([gumzilla/veloce](https://copr.fedorainfracloud.org/coprs/gumzilla/veloce/)), built in isolated mock chroots with vendored crates (`--locked --offline`), signed with the COPR repository GPG key, and verified automatically by `dnf5`.
 
-- **Minisign public key:** `RWSYiz16jlKKWpvOcp7k1XyQQlGIsL83wyrRbRApZ3eobe2jnZdAFiKo`
-
-The self-updater (`src/updater.rs`) enforces HTTPS-only GitHub release URLs, verifies the SHA-256 checksum, and verifies the `.minisig` signature against the embedded public key before extracting or replacing the running binary.
+*(Prebuilt GitHub Release tarballs from `v0.1.0`–`v0.1.4` and the built-in self-updater have been deprecated and removed.)*

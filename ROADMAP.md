@@ -18,14 +18,14 @@ Veloce is a **GNOME-native, RPM-only** package manager built with Rust, GTK4, Li
 
 | Channel | Status | Target Milestone | Verdict |
 | :--- | :--- | :--- | :--- |
-| **GitHub Releases** (`.tar.gz` + `install.sh` + `.sha256`) | **Ready now** | `v0.1.0` | **Secondary channel** for manual tarball installs, paired with Veloce's built-in self-updater (`src/updater.rs`). |
-| **Fedora COPR** (native `.rpm`) | **Live (`gumzilla/veloce`)** | `v0.2.0` | **Primary distribution channel** for Fedora users—no Rust toolchain or GTK4 devel headers needed, and updates integrate natively with `dnf5`. |
+| **Fedora COPR** (native `.rpm`) | **Live (`gumzilla/veloce`)** | `v0.1.4+` | **Sole binary release channel** for Fedora users—no Rust toolchain or GTK4 devel headers needed, and updates are signed and managed natively by `dnf5`. |
+| **GitHub Releases** (`.tar.gz` + `install.sh`) | **Deprecated** | `v0.1.0–v0.1.4` | **Retired** in favor of Fedora COPR to avoid maintaining duplicate tarball builds, signing keys, and an in-app self-updater. |
 | **`crates.io`** (`cargo install veloce`) | Optional / Low priority | `v0.2.x+` | Requires `rust`, `cargo`, `gcc`, `gtk4-devel`, and `libadwaita-devel` on the user's machine and cannot install `.desktop`, icon, or systemd unit files cleanly. |
 | **Flatpak / Flathub** | **Not planned** | — | Flatpak's sandbox conflicts directly with host `org.rpm.dnf.v0` (`dnf5daemon-server`) access and `pkexec dnf5 copr`. |
 
-### Packaging Readiness Note for COPR
+### Packaging Note for COPR
 
-Veloce's GitHub self-updater (`src/updater.rs`) is gated behind `default = ["self-update"]` in `Cargo.toml`. GitHub tarball installs keep self-updates enabled, while RPM/COPR builds pass `--no-default-features` so `dnf5` owns upgrades cleanly.
+GitHub Release tarball automation (`.github/workflows/release.yml`, `scripts/package-release.sh`) and the built-in self-updater (`src/updater.rs`) have been retired so `dnf5` owns all binary installs and upgrades cleanly via [gumzilla/veloce](https://copr.fedorainfracloud.org/coprs/gumzilla/veloce/).
 
 ---
 
@@ -37,14 +37,14 @@ Veloce's GitHub self-updater (`src/updater.rs`) is gated behind `default = ["sel
 - **DNF5 D-Bus integration (`src/dbus/mod.rs`, `src/backend.rs`):** `list_fd` JSON streaming, automatic session recovery, GPG key confirmation prompts, and `pkexec dnf5 copr` management.
 - **Hybrid workflow:** Immediate 1-click actions with dependency/disk-delta `TransactionPreview` confirmation, plus toggleable **Queue Mode** (`PendingQueue`).
 - **Live feedback & cancellation:** Real-time download byte/percentage progress, `BusyStatus` header indicators, and non-blocking `Goal::cancel` support.
-- **Branding, preferences & self-update:** Embedded vector icon (`data/icons/hicolor/scalable/apps/io.github.veloce.App.svg`), `.desktop` launcher, `PreferencesDialog`, `AboutDialog`, `AppSettings` (`~/.config/veloce/settings.json`), and GitHub Releases self-updater (`src/updater.rs`, `.github/workflows/release.yml`).
+- **Branding & preferences:** Embedded vector icon (`data/icons/hicolor/scalable/apps/io.github.veloce.App.svg`), `.desktop` launcher, `PreferencesDialog`, `AboutDialog`, and `AppSettings` (`~/.config/veloce/settings.json`) (the initial GitHub Releases tarball & self-updater flow was later retired in favor of COPR).
 
 ### `v0.1.x` — Real-World Stabilization *(Next 1–2 Weeks)*
 
-Focus on validating Veloce as a daily driver before broadening distribution to COPR:
+Focus on validating Veloce as a daily driver on COPR:
 
 - **Live `Goal::cancel` edge cases:** Verify cancellation behavior across both the DNF download phase and the post-download RPM scriptlet/install boundary on Fedora.
-- ~~Cargo `self-update` feature gate~~ — shipped: `src/updater.rs` and `minisign-verify` are isolated behind `#[cfg(feature = "self-update")]` so RPM/COPR builds (`--no-default-features`) defer upgrades to `dnf5`.
+- ~~Deprecate GitHub Releases & retire self-updater~~ — done: retired `.github/workflows/release.yml`, `scripts/package-release.sh`, and `src/updater.rs` so Fedora COPR is the sole binary release channel and `dnf5` owns all upgrades.
 - **Responsive layout & error copy polish:** Improve narrow-window header/action-bar wrapping and translate raw D-Bus/Polkit error strings into clearer user-facing messages.
 - **Queue-action scroll preservation:** Fix `GtkListView` jumping back to the top when queuing/unqueuing items (caused by full `ListStore::splice(0, n_items, ...)` resets in `src/ui/mod.rs`), updating only the affected row or preserving the `ScrolledWindow` adjustment so users can rapidly queue multiple updates or packages in one pass.
 - **Expanded unit test coverage (`src/model.rs`):** Add targeted unit tests for `Package::display_version`, `format_bytes`, `contains_ascii_icase`, and `TransactionPreview` action breakdown for `Downgrade` and `Reinstall`.

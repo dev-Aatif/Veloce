@@ -31,7 +31,7 @@ body:
     attributes:
       label: How did you install Veloce?
       options:
-        - GitHub Release tarball (install.sh)
+        - Fedora COPR (gumzilla/veloce)
         - Built from source (cargo / install-local.sh)
         - Other
     validations:
@@ -60,5 +60,5 @@ body:
     id: logs
     attributes:
       label: Terminal / DNF5 logs
-      description: Run `RUST_LOG=veloce=debug ~/.local/bin/veloce` in a terminal and paste any relevant output.
+      description: Run `RUST_LOG=veloce=debug veloce` (or `~/.local/bin/veloce` for source installs) in a terminal and paste any relevant output.
       render: shell

@@ -36,15 +36,10 @@ jobs:
             exit 1
           fi
 
-      - name: Lint and test (default self-update enabled)
+      - name: Lint and test
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
-
-      - name: Lint and test (RPM mode, --no-default-features)
-        run: |
-          cargo clippy --locked --all-targets --no-default-features -- -D warnings
-          cargo test --locked --no-default-features
 
       - name: Validate desktop entry and AppStream metainfo
         run: |

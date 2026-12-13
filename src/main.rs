@@ -3,8 +3,6 @@ mod dbus;
 mod model;
 mod notifier;
 mod ui;
-#[cfg(feature = "self-update")]
-mod updater;
 
 use adw::prelude::*;
 use tracing_subscriber::EnvFilter;

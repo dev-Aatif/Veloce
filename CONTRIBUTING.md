@@ -27,7 +27,7 @@ RUST_LOG=veloce=debug cargo run
 ## Pull Request Checklist
 
 1. Keep changes focused and consistent with existing GTK4/Libadwaita and Tokio backend separation.
-2. Add or update unit tests in `src/model.rs`, `src/updater.rs`, `src/notifier.rs`, or `src/backend.rs` for new logic or bug fixes.
+2. Add or update unit tests in `src/model.rs`, `src/notifier.rs`, or `src/backend.rs` for new logic or bug fixes.
 3. Ensure `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings` pass cleanly.
 4. For UI changes, check narrow-window behavior (`360px` width) and keyboard/accessible labels.
 

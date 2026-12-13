@@ -43,7 +43,7 @@ EOF
 %build
 export CARGO_PROFILE_RELEASE_DEBUG=true
 export CARGO_PROFILE_RELEASE_STRIP=false
-cargo build --release --locked --offline --no-default-features
+cargo build --release --locked --offline
 
 %install
 install -Dpm 0755 target/release/veloce %{buildroot}%{_bindir}/veloce
@@ -52,7 +52,7 @@ install -Dpm 0644 data/io.github.veloce.App.metainfo.xml %{buildroot}%{_datadir}
 install -Dpm 0644 data/icons/hicolor/scalable/apps/io.github.veloce.App.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/io.github.veloce.App.svg
 
 %check
-cargo test --locked --offline --no-default-features
+cargo test --locked --offline
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.veloce.App.desktop
 appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/io.github.veloce.App.metainfo.xml
 

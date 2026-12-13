@@ -2,8 +2,6 @@ pub mod detail_page;
 pub mod package_row;
 pub mod transaction_dialog;
 
-#[cfg(feature = "self-update")]
-use crate::model::truncate_with_ellipsis;
 use crate::model::{
     AppCommand, AppEvent, AppSettings, NotifyInterval, Package, PendingQueue, QueueAction, RepoInfo,
     contains_ascii_icase, format_fingerprint, humanize_error, is_valid_copr_slug, package_spec,
@@ -42,8 +40,6 @@ struct UiState {
     prepare_in_progress: bool,
     last_prepared_from_queue: bool,
     repos_loaded_once: bool,
-    #[cfg(feature = "self-update")]
-    app_update_checked: bool,
     compact_rows: bool,
     updates_loaded: bool,
     installed_loaded: bool,
@@ -260,8 +256,6 @@ pub fn build_window(
 
     let primary_menu = gtk::gio::Menu::new();
     primary_menu.append(Some("Refresh Metadata"), Some("win.refresh"));
-    #[cfg(feature = "self-update")]
-    primary_menu.append(Some("Check for Veloce Updates"), Some("win.check-app-update"));
     primary_menu.append(Some("Preferences"), Some("win.preferences"));
     primary_menu.append(Some("About Veloce"), Some("win.about"));
     let menu_btn = gtk::MenuButton::builder()
@@ -715,17 +709,6 @@ pub fn build_window(
             }
         });
         window.add_action(&act_prefs);
-    }
-    #[cfg(feature = "self-update")]
-    {
-        let send_upd = send_cmd.clone();
-        let toast_upd = toast_overlay.clone();
-        let act_upd = gtk::gio::SimpleAction::new("check-app-update", None);
-        act_upd.connect_activate(move |_, _| {
-            show_toast(&toast_upd, "Checking for Veloce updates…");
-            send_upd(AppCommand::CheckAppUpdate { silent: false });
-        });
-        window.add_action(&act_upd);
     }
     {
         let win_weak = window.downgrade();
@@ -1390,23 +1373,6 @@ pub fn build_window(
                         send_cmd(AppCommand::LoadRepos);
                         send_cmd(AppCommand::LoadUpdates);
                         send_cmd(AppCommand::LoadInstalled);
-                        #[cfg(feature = "self-update")]
-                        {
-                            let should_check_app = {
-                                let mut st = state.borrow_mut();
-                                if st.settings.check_app_updates_on_startup
-                                    && !st.app_update_checked
-                                {
-                                    st.app_update_checked = true;
-                                    true
-                                } else {
-                                    false
-                                }
-                            };
-                            if should_check_app {
-                                send_cmd(AppCommand::CheckAppUpdate { silent: true });
-                            }
-                        }
                     }
                     AppEvent::BackendDisconnected(msg) => {
                         let (updates_loaded, installed_loaded) = {
@@ -1701,126 +1667,6 @@ pub fn build_window(
                             }
                         }
                     }
-                    #[cfg(feature = "self-update")]
-                    AppEvent::AppUpdateResult { silent, result } => match result {
-                        Err(err) => {
-                            if !silent {
-                                show_error(&toast_overlay, &err);
-                            }
-                        }
-                        Ok(info) => {
-                            if !info.is_newer {
-                                if !silent {
-                                    show_toast(
-                                        &toast_overlay,
-                                        &format!("Veloce v{} is up to date", info.current_version),
-                                    );
-                                }
-                            } else if let Some(win) = window_weak.upgrade() {
-                                let mut body = format!(
-                                    "Current: v{}\nLatest: {}",
-                                    info.current_version, info.latest_version
-                                );
-                                let notes_trim = info.notes.trim();
-                                if !notes_trim.is_empty() {
-                                    let preview_notes = truncate_with_ellipsis(notes_trim, 400);
-                                    body.push_str("\n\n");
-                                    body.push_str(&preview_notes);
-                                }
-                                let dialog = adw::AlertDialog::builder()
-                                    .heading(format!("Veloce {} Available", info.latest_version))
-                                    .body(body)
-                                    .build();
-                                dialog.add_response("later", "Later");
-                                dialog.add_response("open", "Release Page");
-                                if info.download_url.is_some() {
-                                    dialog.add_response("install", "Download & Update");
-                                    dialog.set_response_appearance(
-                                        "install",
-                                        adw::ResponseAppearance::Suggested,
-                                    );
-                                    dialog.set_default_response(Some("install"));
-                                } else {
-                                    dialog.set_default_response(Some("open"));
-                                }
-                                dialog.set_close_response("later");
-                                let win_for_url = win.clone();
-                                let send = send_cmd.clone();
-                                let html_url = info.html_url.clone();
-                                let dl_url = info.download_url.clone();
-                                let sha_url = info.sha256_url.clone();
-                                let sig_url = info.minisig_url.clone();
-                                let version = info.latest_version.clone();
-                                let toast = toast_overlay.clone();
-                                dialog.connect_response(None, move |_, resp| match resp {
-                                    "open" => {
-                                        gtk::UriLauncher::new(&html_url).launch(
-                                            Some(&win_for_url),
-                                            None::<&gtk::gio::Cancellable>,
-                                            |_| {},
-                                        );
-                                    }
-                                    "install" => {
-                                        if let Some(url) = dl_url.clone() {
-                                            show_toast(
-                                                &toast,
-                                                &format!("Downloading Veloce {version}…"),
-                                            );
-                                            send(AppCommand::InstallAppUpdate {
-                                                download_url: url,
-                                                sha256_url: sha_url.clone(),
-                                                minisig_url: sig_url.clone(),
-                                                version: version.clone(),
-                                            });
-                                        }
-                                    }
-                                    _ => {}
-                                });
-                                dialog.present(Some(&win));
-                            }
-                        }
-                    },
-                    #[cfg(feature = "self-update")]
-                    AppEvent::AppUpdateFinished { success, message } => {
-                        if !success {
-                            show_error(&toast_overlay, &message);
-                        } else if let Some(win) = window_weak.upgrade() {
-                            let dialog = adw::AlertDialog::builder()
-                                .heading("Veloce Updated")
-                                .body(message)
-                                .build();
-                            dialog.add_response("later", "Later");
-                            dialog.add_response("restart", "Restart Now");
-                            dialog.set_response_appearance(
-                                "restart",
-                                adw::ResponseAppearance::Suggested,
-                            );
-                            dialog.set_default_response(Some("restart"));
-                            dialog.set_close_response("later");
-                            let win_ref = win.clone();
-                            let toast = toast_overlay.clone();
-                            dialog.connect_response(None, move |_, resp| {
-                                if resp == "restart" {
-                                    match crate::updater::current_exe_path()
-                                        .and_then(|exe| crate::updater::spawn_restart(&exe))
-                                    {
-                                        Ok(_) => {
-                                            if let Some(app) = win_ref.application() {
-                                                app.quit();
-                                            }
-                                        }
-                                        Err(err) => {
-                                            show_toast(
-                                                &toast,
-                                                &format!("Could not restart: {err}"),
-                                            );
-                                        }
-                                    }
-                                }
-                            });
-                            dialog.present(Some(&win));
-                        }
-                    }
                     AppEvent::Toast(msg) => {
                         show_toast(&toast_overlay, &msg);
                     }
@@ -1934,34 +1780,11 @@ fn show_preferences_dialog(
     let app_group = adw::PreferencesGroup::builder()
         .title("Veloce Application")
         .build();
-    #[cfg(feature = "self-update")]
-    let (startup_upd_row, check_upd_btn) = {
-        let startup_upd_row = adw::SwitchRow::builder()
-            .title("Check for Veloce Updates on Startup")
-            .subtitle("Notify when a newer GitHub Release is available")
-            .active(settings.check_app_updates_on_startup)
-            .build();
-        let check_upd_row = adw::ActionRow::builder()
-            .title(format!("Version v{}", env!("CARGO_PKG_VERSION")))
-            .subtitle("Check dev-Aatif/Veloce releases on GitHub")
-            .build();
-        let check_upd_btn = gtk::Button::builder()
-            .label("Check for Updates")
-            .valign(gtk::Align::Center)
-            .build();
-        check_upd_row.add_suffix(&check_upd_btn);
-        app_group.add(&startup_upd_row);
-        app_group.add(&check_upd_row);
-        (startup_upd_row, check_upd_btn)
-    };
-    #[cfg(not(feature = "self-update"))]
-    {
-        let version_row = adw::ActionRow::builder()
-            .title(format!("Version v{}", env!("CARGO_PKG_VERSION")))
-            .subtitle("Updates managed by your system package manager (DNF)")
-            .build();
-        app_group.add(&version_row);
-    }
+    let version_row = adw::ActionRow::builder()
+        .title(format!("Version v{}", env!("CARGO_PKG_VERSION")))
+        .subtitle("Updates managed by your system package manager (DNF)")
+        .build();
+    app_group.add(&version_row);
 
     let page = adw::PreferencesPage::new();
     page.add(&views_group);
@@ -2080,26 +1903,6 @@ fn show_preferences_dialog(
                 }
                 row.set_sensitive(true);
             });
-        });
-    }
-    #[cfg(feature = "self-update")]
-    {
-        let st = state.clone();
-        startup_upd_row.connect_active_notify(move |row| {
-            let mut s = st.borrow_mut();
-            s.settings.check_app_updates_on_startup = row.is_active();
-            s.settings.save();
-        });
-    }
-    #[cfg(feature = "self-update")]
-    {
-        let send = send_cmd.clone();
-        let toast = toast_overlay.clone();
-        let dlg = dialog.clone();
-        check_upd_btn.connect_clicked(move |_| {
-            show_toast(&toast, "Checking for Veloce updates…");
-            send(AppCommand::CheckAppUpdate { silent: false });
-            dlg.close();
         });
     }
 

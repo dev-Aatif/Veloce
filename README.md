@@ -1,35 +1,71 @@
 <div align="center">
   <img src="data/icons/hicolor/scalable/apps/io.github.veloce.App.svg" width="88" height="88" alt="Veloce icon">
   <h1>Veloce</h1>
-  <p><strong>A fast, clean GTK4/Libadwaita front end for DNF5 — manage Fedora RPMs without store noise.</strong></p>
+  <p><strong>A fast, GNOME-native GTK4/Libadwaita front end for Fedora DNF5.</strong><br>
+  Manage RPM packages and repositories without app-store noise.</p>
+
   <p>
+    <a href="https://github.com/dev-Aatif/Veloce/actions/workflows/ci.yml"><img src="https://github.com/dev-Aatif/Veloce/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <a href="https://copr.fedorainfracloud.org/coprs/gumzilla/veloce/"><img src="https://img.shields.io/badge/Fedora%20COPR-gumzilla%2Fveloce-51A2DA?logo=fedora&logoColor=white" alt="Fedora COPR"></a>
+    <img src="https://img.shields.io/badge/Fedora-43%2B-294172?logo=fedora&logoColor=white" alt="Fedora 43+">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg" alt="GPL-3.0-or-later"></a>
+  </p>
+
+  <p>
+    <a href="#install">Install</a> ·
+    <a href="#highlights">Highlights</a> ·
     <a href="#screenshots">Screenshots</a> ·
     <a href="#how-veloce-compares">Compare</a> ·
-    <a href="#install">Install</a> ·
-    <a href="#build-from-source">Build from Source</a> ·
+    <a href="#build-from-source">Build</a> ·
     <a href="ROADMAP.md">Roadmap</a>
   </p>
-  <p><em>Early Beta · Fedora 43 and newer · Contributions welcome</em></p>
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/01-search.png" width="820" alt="Veloce Search tab showing Queue Mode and All RPMs toggle">
+  <img src="docs/screenshots/01-search.png" width="820" alt="Veloce Search view showing Queue Mode and All RPMs toggle">
 </p>
+
+Veloce is a lightweight **GTK4 + Libadwaita** GUI for Fedora's `dnf5daemon-server`, built in Rust for users who want fast, transparent RPM management alongside **Bazaar** or **Warehouse** for Flatpaks.
+
+> [!NOTE]
+> Veloce is in active beta and performs real system package operations (`install`, `remove`, `upgrade`, `copr`) via `dnf5daemon-server` and Polkit. Always review the dependency and disk-delta preview before confirming changes, and please [report any issues](https://github.com/dev-Aatif/Veloce/issues/new/choose).
 
 ---
 
-Veloce is a lightweight **GTK4 + Libadwaita** GUI for Fedora's `dnf5daemon-server`, built for people who want fast, transparent RPM management alongside **Bazaar** or **Warehouse** for Flatpaks.
+## Install
 
-> **Early Beta Notice:** Veloce performs real system package operations (`install`, `remove`, `upgrade`, `copr`) via `dnf5daemon-server` and Polkit. Always review the dependency & disk-delta preview dialog before confirming changes, and please [report any issues](https://github.com/dev-Aatif/Veloce/issues/new/choose).
+Requires **Fedora 43 or newer** (`x86_64` or `aarch64`).
+
+### Fedora COPR *(Recommended)*
+
+```bash
+sudo dnf copr enable gumzilla/veloce
+sudo dnf install veloce
+```
+
+Packages are built natively for Fedora 43, 44, and 45 via [gumzilla/veloce](https://copr.fedorainfracloud.org/coprs/gumzilla/veloce/), with updates delivered alongside `dnf upgrade` or inside Veloce's **Updates** tab.
+
+> [!TIP]
+> Prebuilt GitHub Release tarballs (`v0.1.0`–`v0.1.4`) are retired. Fedora COPR is the sole binary release channel so updates remain signed and managed natively by `dnf5`.
+
+---
 
 ## Highlights
 
-- **GNOME-native & lightweight:** Written in Rust with GTK4, Libadwaita, and `zbus`—no Qt runtime, no Python overhead, and no always-resident background daemon.
-- **RPM-only focus:** Manage **Search**, **Updates**, **Installed**, and **Repos** (including COPR repositories) without Flatpak duplication.
-- **Low-noise defaults:** **Installed** focuses on user-installed packages (`reason == "user"`), and **Search** prioritizes apps and CLI tools above `-devel`, `-doc`, and shared libraries—with one-click toggles when you want all RPMs.
-- **Immediate or Queue Mode:** Apply 1-click installs/removals/updates with a full dependency and disk-delta preview, or toggle **Queue Mode** to batch mixed changes into one DNF5 transaction.
-- **Terminal-friendly:** Copy ready-to-run `dnf5` / `rpm` commands (`info`, `check-update`, `repoquery`, `install`, `remove`) directly from any package's detail page.
-- **Direct DNF5 integration:** Uses `dnf5daemon-server` (`org.rpm.dnf.v0`) with `list_fd` pipe streaming, live download progress, cancellable transactions, and native Polkit authorization.
+- **GNOME-native & lean:** Rust + GTK4 + Libadwaita + `zbus`. No Qt runtime, no Python wrapper, and no always-resident background daemon.
+- **RPM-only clarity:** Focused tabs for **Search**, **Updates**, **Installed**, and **Repos** (including one-line `owner/project` COPR management).
+- **Low-noise defaults:** **Installed** filters to user-installed RPMs (`reason == "user"`), and **Search** prioritizes real apps and CLI tools over `-devel`, `-doc`, and library packages—one toggle away from showing everything.
+- **1-click or Queue Mode:** Apply individual changes immediately or toggle **Queue Mode** to batch mixed installs, upgrades, and removals into a single transaction with full dependency and disk-delta previews.
+- **Terminal-friendly:** Copy ready-to-run `dnf5` and `rpm` commands (`info`, `check-update`, `repoquery`, `install`, `remove`) directly from any package detail page.
+- **Direct DNF5 D-Bus integration:** Streams package metadata over `list_fd` pipes with live download progress, cancellable downloads, GPG key prompts, and native Polkit authorization.
+
+### What Veloce Intentionally Skips
+
+- **No Flatpak or Snap support** — best handled by dedicated tools like **Bazaar** and **Warehouse**.
+- **No app-store clutter** — no star ratings, user reviews, editorial banners, or screenshot carousels.
+- **No resident background daemon** — `dnf5daemon-server` activates on demand over D-Bus.
+
+---
 
 ## Screenshots
 
@@ -37,68 +73,67 @@ Veloce is a lightweight **GTK4 + Libadwaita** GUI for Fedora's `dnf5daemon-serve
   <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/02-updates.png" alt="Updates tab"><br>
-      <sub><b>Updates</b> — Available RPM updates &amp; 1-click Update All</sub>
+      <sub><b>Updates</b> — Available updates &amp; 1-click Update All</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/03-installed.png" alt="Installed tab"><br>
-      <sub><b>Installed</b> — Fast filtering with User-installed toggle</sub>
+      <sub><b>Installed</b> — Instant filtering &amp; User-installed toggle</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/04-repos.png" alt="Repos tab"><br>
-      <sub><b>Repos</b> — Enable/disable repos &amp; manage COPRs</sub>
+      <sub><b>Repos</b> — DNF repo toggles &amp; COPR management</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/05-preferences.png" alt="Preferences dialog"><br>
-      <sub><b>Preferences</b> — Defaults, queue mode &amp; update notifications</sub>
+      <sub><b>Preferences</b> — Defaults, queue mode &amp; update alerts</sub>
     </td>
   </tr>
 </table>
+
+---
 
 ## How Veloce Compares
 
 | | **Veloce** | **GNOME Software** | **dnfdragora** |
 | :--- | :--- | :--- | :--- |
 | **UI toolkit** | GTK4 + Libadwaita (Rust) | GTK4 + Libadwaita (C) | LibYUI (GTK / Qt / ncurses) |
-| **Scope** | RPMs &amp; DNF5 repos only | Flatpaks, RPMs, firmware | RPMs only |
+| **Scope** | RPMs &amp; DNF5 repos | Flatpaks, RPMs, firmware | RPMs only |
 | **Resident daemon** | No (D-Bus on demand) | Yes (`gnome-software`) | No |
-| **Batch / Queue Mode** | Yes | No | Yes |
+| **Queue / Batch Mode** | Yes | No | Yes |
 | **COPR management** | Built-in (`owner/project`) | No | No |
-| **Best for** | Clean, fast DNF5 RPM GUI | All-in-one software store | Legacy multi-DE RPM tables |
+| **Best for** | Fast, clean DNF5 RPM GUI | All-in-one software store | Legacy multi-DE tables |
 
-### What Veloce Will Not Do
+---
 
-- **No Flatpak / Snap management:** Better handled by dedicated GNOME apps like **Bazaar** and **Warehouse**.
-- **No app-store bloat:** No user reviews, star ratings, editorial banners, or screenshot carousels.
-- **No always-resident background daemon:** `dnf5daemon-server` activates on demand over D-Bus.
+## Optional Update Notifications
 
-## Install
+Open **☰ → Preferences → Update Notifications** and pick **Once a day**, **Once a week**, or **Once a month** (default: **Off**). Veloce configures a lightweight `systemd --user` timer (`dnf5 check-update` + `notify-send`) that alerts you when updates are ready without keeping anything running in memory.
 
-**Requirements:** Fedora **43 or newer** with `dnf5daemon-server` (installed automatically when installing via COPR).
+<details>
+<summary>Details: files &amp; dependencies used by update notifications</summary>
 
-### Option 1: Fedora COPR (Recommended)
+- **Dependencies:** `systemd --user` and `notify-send` (`libnotify`)
+- **Managed files:**
+  - `~/.config/systemd/user/veloce-update-check.service`
+  - `~/.config/systemd/user/veloce-update-check.timer`
+  - `~/.local/share/veloce/veloce-check-updates.sh`
+- Selecting **Off** cleanly stops the timer and removes those files.
 
-Install native `.rpm` packages directly from the [gumzilla/veloce](https://copr.fedorainfracloud.org/coprs/gumzilla/veloce/) COPR repository (built for Fedora 43, 44, and 45 on `x86_64` and `aarch64`):
+</details>
 
-```bash
-sudo dnf copr enable gumzilla/veloce
-sudo dnf install veloce
-```
+---
 
-Updates arrive automatically alongside your regular `dnf upgrade` / Veloce updates.
+## Build from Source
 
-> **Note:** Prebuilt GitHub Release tarballs (`v0.1.0`–`v0.1.4`) are deprecated. Fedora COPR is the sole official binary release channel so updates are signed and managed natively by `dnf5`.
-
-### Option 2: Build from Source
-
-Install the Rust toolchain and GTK4 / Libadwaita development headers on Fedora:
+Install the Rust toolchain and GTK4 / Libadwaita development headers:
 
 ```bash
 sudo dnf install rust cargo gcc pkg-config gtk4-devel libadwaita-devel dnf5daemon-server
 ```
 
-Clone the repository and run the local installer (builds with `--locked` in release mode and installs the binary, `.desktop` launcher, and icon to `~/.local`):
+Clone and install locally to `~/.local` (release build with `--locked`, plus `.desktop` entry and icon):
 
 ```bash
 git clone https://github.com/dev-Aatif/Veloce.git
@@ -106,28 +141,20 @@ cd Veloce
 bash scripts/install-local.sh
 ```
 
-To run directly during development without installing:
+Or run directly during development:
 
 ```bash
 cargo test --locked
 cargo run
 ```
 
-## Updating Veloce
+---
 
-- **Fedora COPR installs:** Managed natively by DNF (`sudo dnf upgrade` or through Veloce's **Updates** tab).
-- **Source installs:** Pull the latest changes and re-run `bash scripts/install-local.sh` (or switch to **Fedora COPR** for automatic RPM updates).
+## Documentation & Community
 
-### Optional: Update Notifications
+- [Architecture](ARCHITECTURE.md) — Threading model, `dnf5daemon` D-Bus integration, and search/queue design
+- [Roadmap](ROADMAP.md) — Release channel strategy (`Fedora COPR`) and upcoming milestones
+- [Contributing](CONTRIBUTING.md) — Bug reports, local checks, and PR guidelines
+- [Security](SECURITY.md) — Vulnerability reporting policy
 
-Open **☰ → Preferences → Update Notifications** and choose **Once a day**, **Once a week**, or **Once a month** (default: **Off**). Veloce installs a `systemd --user` timer that runs a small `dnf5 check-update` script in the background and sends a desktop notification (with an **Open Veloce** button where supported) when updates are available. Nothing stays resident, and choosing **Off** removes the timer and script again.
-
-Requires `systemd --user` and `notify-send` (`libnotify`). Files managed by Veloce: `~/.config/systemd/user/veloce-update-check.{service,timer}` and `~/.local/share/veloce/veloce-check-updates.sh`.
-
-## Contributing, Security & Documentation
-
-- [Contributing Guide](CONTRIBUTING.md) — How to report bugs, run checks, and submit PRs.
-- [Security Policy](SECURITY.md) — Vulnerability reporting and release signing details.
-- [Architecture](ARCHITECTURE.md) — Threading model, `dnf5daemon` D-Bus protocol, and ranking/queue rules.
-- [Roadmap](ROADMAP.md) — Release channel strategy (`Fedora COPR`) and upcoming milestones.
-- Licensed under **GPL-3.0-or-later**.
+Licensed under [**GPL-3.0-or-later**](LICENSE).

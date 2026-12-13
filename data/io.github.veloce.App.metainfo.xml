@@ -70,6 +70,17 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.1.5" date="2026-12-13">
+      <description>
+        <p>Fix core package-flow trust bugs and preserve list scroll state.</p>
+        <ul>
+          <li>Label superseded "Replaced" packages neutrally instead of red removals in transaction previews.</li>
+          <li>Keep installed metadata and the Remove button visible on updatable package detail pages.</li>
+          <li>Preserve list scroll position when queuing or unqueuing package changes.</li>
+          <li>Remove the silent 300-item Installed list cap and show live package counts.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-12-07">
       <description>
         <p>Fix GitHub Actions release workflow syntax.</p>

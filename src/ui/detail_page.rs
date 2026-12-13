@@ -7,11 +7,13 @@ use std::rc::Rc;
 const MAX_REQUIRES_SHOWN: usize = 100;
 const MAX_FILES_SHOWN: usize = 150;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct DetailViewState {
     pub queue_mode: bool,
     pub queued: Option<QueueAction>,
     pub has_update: bool,
+    pub installed_version: Option<String>,
+    pub update_version: Option<String>,
     pub is_loading_details: bool,
     pub action_sensitive: bool,
 }
@@ -47,7 +49,7 @@ pub struct DetailPageHandle {
 impl DetailPageHandle {
     pub fn build(
         pkg: &Package,
-        view: DetailViewState,
+        view: &DetailViewState,
         on_action: &Rc<dyn Fn(Package, QueueAction)>,
     ) -> Self {
         let header = adw::HeaderBar::new();
@@ -149,7 +151,7 @@ impl DetailPageHandle {
     pub fn update(
         &self,
         pkg: &Package,
-        view: DetailViewState,
+        view: &DetailViewState,
         on_action: &Rc<dyn Fn(Package, QueueAction)>,
     ) {
         self.page.set_title(&pkg.name);
@@ -163,11 +165,16 @@ impl DetailPageHandle {
 
         self.rebuild_actions(pkg, view, on_action);
 
+        let display_ver = match (&view.installed_version, &view.update_version) {
+            (Some(old), Some(new)) if view.has_update && old != new => format!("{old} → {new}"),
+            _ => pkg.display_version(),
+        };
+
         let new_identity = DetailIdentity {
             name: pkg.name.clone(),
             arch: pkg.arch.clone(),
             is_installed: pkg.is_installed,
-            version: pkg.display_version(),
+            version: display_ver.clone(),
             repo_badge: pkg.repo_badge(),
             license: pkg.license.clone(),
             url: pkg.url.clone(),
@@ -192,7 +199,7 @@ impl DetailPageHandle {
             .title("Package Information")
             .build();
         meta_group.add(&info_row("Repository", &pkg.repo_badge()));
-        meta_group.add(&info_row("Version", &pkg.display_version()));
+        meta_group.add(&info_row("Version", &display_ver));
         if !pkg.arch.is_empty() {
             meta_group.add(&info_row("Architecture", &pkg.arch));
         }
@@ -291,7 +298,7 @@ impl DetailPageHandle {
     fn rebuild_actions(
         &self,
         pkg: &Package,
-        view: DetailViewState,
+        view: &DetailViewState,
         on_action: &Rc<dyn Fn(Package, QueueAction)>,
     ) {
         while let Some(child) = self.actions_box.first_child() {

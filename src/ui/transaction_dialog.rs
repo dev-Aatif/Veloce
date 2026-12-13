@@ -58,9 +58,14 @@ pub fn show_transaction_preview_dialog(
             }
         }
     } else {
-        // Show removals first so destructive changes are never hidden below the fold.
+        // Show actual removals first so destructive changes are never hidden below the fold;
+        // place superseded "Replaced" old versions at the end with neutral styling.
         let mut items: Vec<_> = preview.items.iter().collect();
-        items.sort_by_key(|item| !matches!(item.action.as_str(), "Remove" | "Replaced"));
+        items.sort_by_key(|item| match item.action.as_str() {
+            "Remove" => 0,
+            "Replaced" => 2,
+            _ => 1,
+        });
         for item in items {
             let subtitle = if item.reason.is_empty() {
                 format!(
@@ -78,9 +83,13 @@ pub fn show_transaction_preview_dialog(
                 .subtitle(gtk::glib::markup_escape_text(&subtitle))
                 .build();
             let icon_name = match item.action.as_str() {
-                "Remove" | "Replaced" => {
+                "Remove" => {
                     row.add_css_class("error");
                     "user-trash-symbolic"
+                }
+                "Replaced" => {
+                    row.add_css_class("dim-label");
+                    "view-refresh-symbolic"
                 }
                 "Upgrade" => "software-update-available-symbolic",
                 "Downgrade" | "Reinstall" => "view-refresh-symbolic",

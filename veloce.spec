@@ -1,5 +1,5 @@
 Name:           veloce
-Version:        0.1.4
+Version:        0.1.5
 Release:        1%{?dist}
 Summary:        Fast, GNOME-native DNF5 package manager for Fedora
 
@@ -65,5 +65,11 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/io.github.veloce
 %{_datadir}/icons/hicolor/scalable/apps/io.github.veloce.App.svg
 
 %changelog
+* Sun Dec 13 2026 Veloce Contributors <Aatiff.P@proton.me> - 0.1.5-1
+- Fix Replaced upgrade items labeled as red removals in transaction previews
+- Preserve installed state and Remove button on updatable package detail pages
+- Preserve ListView scroll position on queue actions via in-place row updates
+- Remove silent 300-item Installed truncation and display live package counts
+
 * Fri Dec 11 2026 Veloce Contributors <Aatiff.P@proton.me> - 0.1.4-1
 - Initial Fedora RPM package with offline vendored crates and self-update disabled

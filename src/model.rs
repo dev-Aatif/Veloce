@@ -483,6 +483,9 @@ impl PendingQueue {
     }
 
     pub fn get(&self, pkg_name: &str, arch: &str) -> Option<QueueAction> {
+        if self.items.is_empty() {
+            return None;
+        }
         self.items
             .get(&(pkg_name.to_string(), arch.to_string()))
             .copied()
@@ -593,7 +596,8 @@ impl TransactionPreview {
             (count(&["Upgrade"]), "to upgrade"),
             (count(&["Downgrade"]), "to downgrade"),
             (count(&["Reinstall"]), "to reinstall"),
-            (count(&["Remove", "Replaced"]), "to remove"),
+            (count(&["Remove"]), "to remove"),
+            (count(&["Replaced"]), "replaced"),
         ];
         parts
             .iter()
@@ -757,6 +761,9 @@ pub fn is_explicit_technical_query(query: &str) -> bool {
         || q.starts_with("mingw64-")
         || q.contains("::")
 }
+
+/// Maximum number of packages returned for a single search query.
+pub const SEARCH_RESULT_LIMIT: usize = 150;
 
 /// Determines whether a package should remain visible in search results.
 pub fn should_include_in_search(pkg: &Package, query: &str, include_low_level: bool) -> bool {
@@ -1228,23 +1235,34 @@ mod tests {
 
     #[test]
     fn transaction_summary_breaks_down_actions() {
-        let item = |action: &str| TransactionItemPreview {
+        let item = |action: &str, install_size: u64| TransactionItemPreview {
             name: "p".into(),
             evr: "1".into(),
             arch: "x86_64".into(),
             repo_id: "fedora".into(),
             action: action.into(),
             reason: String::new(),
-            install_size: 0,
+            install_size,
             download_size: 0,
         };
         let preview = TransactionPreview::from_items(
-            vec![item("Install"), item("Install"), item("Upgrade"), item("Remove"), item("Replaced")],
+            vec![
+                item("Install", 100),
+                item("Install", 100),
+                item("Upgrade", 500),
+                item("Remove", 200),
+                item("Replaced", 450),
+            ],
             vec![],
             0,
             false,
         );
-        assert_eq!(preview.action_summary(), "2 to install · 1 to upgrade · 2 to remove");
+        assert_eq!(
+            preview.action_summary(),
+            "2 to install · 1 to upgrade · 1 to remove · 1 replaced"
+        );
+        // Replaced must still subtract its install_size from net disk delta.
+        assert_eq!(preview.net_install_delta_bytes, 50);
     }
 
     #[test]

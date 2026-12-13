@@ -2,8 +2,8 @@ use crate::dbus::{
     BaseProxy, GoalProxy, RawTransactionItem, RepoProxy, RpmProxy, SessionManagerProxy,
 };
 use crate::model::{
-    AppCommand, AppEvent, Package, RepoInfo, TransactionItemPreview, TransactionPreview,
-    format_bytes, is_valid_copr_slug, search_rank, should_include_in_search,
+    AppCommand, AppEvent, Package, RepoInfo, SEARCH_RESULT_LIMIT, TransactionItemPreview,
+    TransactionPreview, format_bytes, is_valid_copr_slug, search_rank, should_include_in_search,
 };
 use anyhow::{Context, Result, anyhow};
 use async_channel::{Receiver, Sender};
@@ -540,8 +540,22 @@ impl BackendWorker {
             .collect();
 
         results.sort_by_key(|p| search_rank(p, trimmed));
-        results.truncate(150);
+        results.truncate(SEARCH_RESULT_LIMIT);
         Ok(results)
+    }
+
+    async fn query_matching_packages(
+        &mut self,
+        scope: &str,
+        name: &str,
+        arch: &str,
+        latest_limit: Option<i32>,
+    ) -> Result<Vec<Package>> {
+        let mut pkgs = self
+            .query_packages_fd(scope, &[name], DETAIL_ATTRS, latest_limit, false)
+            .await?;
+        pkgs.retain(|p| p.name == name && (arch.is_empty() || p.arch == arch));
+        Ok(pkgs)
     }
 
     async fn fetch_details(
@@ -551,11 +565,39 @@ impl BackendWorker {
         updates_only: bool,
         prefer_installed: bool,
     ) -> Result<Option<Package>> {
-        let scope = if updates_only { "upgrades" } else { "all" };
+        if updates_only {
+            let up = self
+                .query_matching_packages("upgrades", name, arch, Some(1))
+                .await?
+                .into_iter()
+                .next();
+            let inst = self
+                .query_matching_packages("installed", name, arch, None)
+                .await?
+                .into_iter()
+                .next();
+            return Ok(merge_package_details(inst, up, false));
+        }
+
+        if prefer_installed {
+            let inst = self
+                .query_matching_packages("installed", name, arch, None)
+                .await?
+                .into_iter()
+                .next();
+            if inst.is_some() {
+                let up = self
+                    .query_matching_packages("upgrades", name, arch, Some(1))
+                    .await?
+                    .into_iter()
+                    .next();
+                return Ok(merge_package_details(inst, up, true));
+            }
+        }
+
         let mut pkgs = self
-            .query_packages_fd(scope, &[name], DETAIL_ATTRS, Some(1), false)
+            .query_matching_packages("all", name, arch, Some(1))
             .await?;
-        pkgs.retain(|p| p.name == name && (arch.is_empty() || p.arch == arch));
         pkgs.sort_by_key(|p| {
             let installed_rank = if prefer_installed {
                 !p.is_installed
@@ -1183,6 +1225,61 @@ fn is_session_error(err: &anyhow::Error) -> bool {
     .any(|needle| msg.contains(needle))
 }
 
+fn merge_package_details(
+    installed: Option<Package>,
+    upgrade: Option<Package>,
+    prefer_installed: bool,
+) -> Option<Package> {
+    match (installed, upgrade) {
+        (Some(mut inst), Some(up)) => {
+            if prefer_installed {
+                if inst.download_size == 0 {
+                    inst.download_size = up.download_size;
+                }
+                if inst.summary.is_empty() {
+                    inst.summary = up.summary;
+                }
+                if inst.description.is_empty() {
+                    inst.description = up.description;
+                }
+                if inst.url.is_empty() {
+                    inst.url = up.url;
+                }
+                if inst.license.is_empty() {
+                    inst.license = up.license;
+                }
+                if inst.requires.is_empty() {
+                    inst.requires = up.requires;
+                }
+                if inst.files.is_empty() {
+                    inst.files = up.files;
+                }
+                Some(inst)
+            } else {
+                let mut merged = up;
+                merged.is_installed = true;
+                if merged.from_repo_id.is_empty() {
+                    merged.from_repo_id = inst.from_repo_id;
+                }
+                if merged.reason.is_empty() {
+                    merged.reason = inst.reason;
+                }
+                if merged.install_size == 0 {
+                    merged.install_size = inst.install_size;
+                }
+                Some(merged)
+            }
+        }
+        (Some(inst), None) => Some(inst),
+        (None, Some(mut up)) => {
+            // Entries returned from `scope = "upgrades"` always correspond to installed RPMs.
+            up.is_installed = true;
+            Some(up)
+        }
+        (None, None) => None,
+    }
+}
+
 fn parse_transaction_item(item: RawTransactionItem) -> Option<TransactionItemPreview> {
     let (_obj_type, action, reason, _tx_attrs, obj) = item;
     let name = get_string(&obj, "name").or_else(|| get_string(&obj, "groupid"))?;
@@ -1219,8 +1316,10 @@ fn get_u64(map: &HashMap<String, OwnedValue>, key: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{enqueue_coalesced, is_session_error, parse_transaction_item};
-    use crate::model::AppCommand;
+    use super::{
+        enqueue_coalesced, is_session_error, merge_package_details, parse_transaction_item,
+    };
+    use crate::model::{AppCommand, Package};
     use anyhow::anyhow;
     use std::collections::{HashMap, VecDeque};
     use zbus::zvariant::OwnedValue;
@@ -1293,5 +1392,63 @@ mod tests {
         ));
         assert!(matches!(q.pop_front(), Some(AppCommand::LoadUpdates)));
         assert!(matches!(q.pop_front(), Some(AppCommand::LoadInstalled)));
+    }
+
+    #[test]
+    fn merge_package_details_preserves_installed_state_for_updatable_packages() {
+        let base_pkg = |is_installed: bool, version: &str| Package {
+            name: "btop".into(),
+            epoch: "0".into(),
+            version: version.into(),
+            release: "1.fc43".into(),
+            arch: "x86_64".into(),
+            evr: format!("{version}-1.fc43"),
+            nevra: format!("btop-{version}-1.fc43.x86_64"),
+            full_nevra: format!("btop-0:{version}-1.fc43.x86_64"),
+            repo_id: if is_installed { "@System" } else { "updates" }.into(),
+            from_repo_id: if is_installed { "fedora" } else { "" }.into(),
+            is_installed,
+            install_size: 2048,
+            download_size: if is_installed { 0 } else { 1024 },
+            summary: "Resource monitor".into(),
+            description: String::new(),
+            url: String::new(),
+            license: "Apache-2.0".into(),
+            reason: if is_installed { "user" } else { "" }.into(),
+            vendor: String::new(),
+            group: String::new(),
+            requires: vec![],
+            provides: vec![],
+            files: vec![],
+        };
+
+        // Opening from Updates tab (`prefer_installed = false`) retains `is_installed` & reason.
+        let from_updates = merge_package_details(
+            Some(base_pkg(true, "1.3.0")),
+            Some(base_pkg(false, "1.4.0")),
+            false,
+        )
+        .expect("merged update details");
+        assert!(from_updates.is_installed);
+        assert_eq!(from_updates.reason, "user");
+        assert_eq!(from_updates.from_repo_id, "fedora");
+        assert_eq!(from_updates.download_size, 1024);
+
+        // Even if installed query missed, an upgrade candidate is still installed on the system.
+        let upgrade_only = merge_package_details(None, Some(base_pkg(false, "1.4.0")), false)
+            .expect("upgrade candidate");
+        assert!(upgrade_only.is_installed);
+
+        // Opening from Installed/Search (`prefer_installed = true`) retains installed info & adds download_size.
+        let from_installed = merge_package_details(
+            Some(base_pkg(true, "1.3.0")),
+            Some(base_pkg(false, "1.4.0")),
+            true,
+        )
+        .expect("merged installed details");
+        assert!(from_installed.is_installed);
+        assert_eq!(from_installed.version, "1.3.0");
+        assert_eq!(from_installed.download_size, 1024);
+        assert_eq!(from_installed.reason, "user");
     }
 }

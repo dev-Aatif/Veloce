@@ -4,14 +4,14 @@ pub mod transaction_dialog;
 
 use crate::model::{
     AppCommand, AppEvent, AppSettings, NotifyInterval, Package, PendingQueue, QueueAction, RepoInfo,
-    contains_ascii_icase, format_fingerprint, humanize_error, is_valid_copr_slug, package_spec,
-    pluralize,
+    SEARCH_RESULT_LIMIT, contains_ascii_icase, format_fingerprint, humanize_error,
+    is_valid_copr_slug, package_spec, pluralize,
 };
 use adw::gtk;
 use adw::prelude::*;
 use async_channel::{Receiver, Sender};
 use detail_page::{DetailPageHandle, DetailViewState};
-use package_row::{PackageRowEntry, create_package_list_view};
+use package_row::{PackageRowEntry, PackageRowObject, create_package_list_view};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -19,13 +19,6 @@ use std::time::Duration;
 use transaction_dialog::TransactionDialogAction;
 
 type RefreshCallback = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
-
-#[derive(Default)]
-struct DirtyTabs {
-    search: bool,
-    updates: bool,
-    installed: bool,
-}
 
 #[derive(Default)]
 struct UiState {
@@ -44,7 +37,6 @@ struct UiState {
     updates_loaded: bool,
     installed_loaded: bool,
     search_pending: bool,
-    dirty_tabs: DirtyTabs,
     last_prepared_request: Option<(Vec<String>, Vec<String>, Vec<String>)>,
     search_results: Vec<Package>,
     updates: Vec<Package>,
@@ -108,8 +100,19 @@ pub fn build_window(
     search_bar_box.append(&search_entry);
     search_bar_box.append(&all_rpms_label);
     search_bar_box.append(&all_rpms_switch);
+    let search_count_label = gtk::Label::builder()
+        .xalign(0.0)
+        .css_classes(["caption", "dim-label", "numeric"])
+        .visible(false)
+        .build();
+    let search_top_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .build();
+    search_top_box.append(&search_bar_box);
+    search_top_box.append(&search_count_label);
 
-    let search_store = gtk::gio::ListStore::new::<gtk::glib::BoxedAnyObject>();
+    let search_store = gtk::gio::ListStore::new::<PackageRowObject>();
     let search_status = adw::StatusPage::builder()
         .icon_name("system-search-symbolic")
         .title("Search RPM Packages")
@@ -143,7 +146,7 @@ pub fn build_window(
     updates_toolbar.append(&refresh_btn);
     updates_toolbar.append(&update_all_btn);
 
-    let updates_store = gtk::gio::ListStore::new::<gtk::glib::BoxedAnyObject>();
+    let updates_store = gtk::gio::ListStore::new::<PackageRowObject>();
     let updates_status = adw::StatusPage::builder()
         .icon_name("software-update-available-symbolic")
         .title("Checking for Updates…")
@@ -175,8 +178,19 @@ pub fn build_window(
     installed_bar.append(&installed_filter_entry);
     installed_bar.append(&user_only_label);
     installed_bar.append(&user_only_switch);
+    let installed_count_label = gtk::Label::builder()
+        .xalign(0.0)
+        .css_classes(["caption", "dim-label", "numeric"])
+        .visible(false)
+        .build();
+    let installed_top_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .build();
+    installed_top_box.append(&installed_bar);
+    installed_top_box.append(&installed_count_label);
 
-    let installed_store = gtk::gio::ListStore::new::<gtk::glib::BoxedAnyObject>();
+    let installed_store = gtk::gio::ListStore::new::<PackageRowObject>();
     let installed_status = adw::StatusPage::builder()
         .icon_name("application-x-executable-symbolic")
         .title("Loading Installed Packages…")
@@ -552,33 +566,25 @@ pub fn build_window(
             {
                 return;
             }
-            let (view, updates_only) = {
+            let (initial_pkg, view, updates_only) = {
                 let mut st = state.borrow_mut();
+                let initial_pkg = enrich_initial_detail_pkg(&st, &pkg);
+                let view = detail_view_state(&st, &initial_pkg, true);
+                let updates_only = !pkg.is_installed && view.has_update;
                 st.active_detail_pkg = Some(pkg.name.clone());
                 st.active_detail_arch = Some(pkg.arch.clone());
-                st.active_detail_base = Some(pkg.clone());
+                st.active_detail_base = Some(initial_pkg.clone());
                 st.active_detail_loading = true;
-                let has_up = st
-                    .updates
-                    .iter()
-                    .any(|u| u.name == pkg.name && (pkg.arch.is_empty() || u.arch == pkg.arch));
-                let v = DetailViewState {
-                    queue_mode: st.queue_mode,
-                    queued: st.queue.get(&pkg.name, &pkg.arch),
-                    has_update: has_up,
-                    is_loading_details: true,
-                    action_sensitive: st.actions_enabled(),
-                };
-                (v, !pkg.is_installed && has_up)
+                (initial_pkg, view, updates_only)
             };
-            let handle = DetailPageHandle::build(&pkg, view, &handle_pkg_action);
+            let handle = DetailPageHandle::build(&initial_pkg, &view, &handle_pkg_action);
             state.borrow_mut().active_detail_handle = Some(handle.clone());
             nav_view.push(&handle.page);
             send_cmd(AppCommand::FetchPackageDetails {
                 name: pkg.name,
                 arch: pkg.arch,
                 updates_only,
-                prefer_installed: pkg.is_installed,
+                prefer_installed: initial_pkg.is_installed,
             });
         })
     };
@@ -596,7 +602,7 @@ pub fn build_window(
         },
     );
     let (search_scroll_wrap, search_list_scroll) =
-        virtual_list_container(&search_bar_box, &search_list_view, &search_status);
+        virtual_list_container(&search_top_box, &search_list_view, &search_status);
     let search_page = stack.add_titled(&search_scroll_wrap, Some("search"), "Search");
     search_page.set_icon_name(Some("system-search-symbolic"));
 
@@ -628,7 +634,7 @@ pub fn build_window(
         },
     );
     let (installed_scroll_wrap, installed_list_scroll) =
-        virtual_list_container(&installed_bar, &installed_list_view, &installed_status);
+        virtual_list_container(&installed_top_box, &installed_list_view, &installed_status);
     let installed_page = stack.add_titled(&installed_scroll_wrap, Some("installed"), "Installed");
     installed_page.set_icon_name(Some("application-x-executable-symbolic"));
 
@@ -751,13 +757,14 @@ pub fn build_window(
         let search_store = search_store.clone();
         let search_list_scroll = search_list_scroll.clone();
         let search_status = search_status.clone();
+        let search_count_label = search_count_label.clone();
         let search_entry = search_entry.clone();
         Rc::new(move || {
-            state.borrow_mut().dirty_tabs.search = false;
             let st = state.borrow();
             let q_len = search_entry.text().trim().len();
             if q_len < 2 {
                 search_store.remove_all();
+                search_count_label.set_visible(false);
                 search_list_scroll.set_visible(false);
                 search_status.set_title("Search RPM Packages");
                 search_status.set_description(Some(
@@ -767,26 +774,38 @@ pub fn build_window(
                 return;
             }
             if st.search_pending && st.search_results.is_empty() {
+                search_count_label.set_visible(false);
                 search_list_scroll.set_visible(false);
                 search_status.set_title("Searching…");
                 search_status.set_description(None);
                 search_status.set_visible(true);
                 return;
             }
-            let has_results = !st.search_results.is_empty();
+            let count = st.search_results.len();
+            let has_results = count > 0;
             search_list_scroll.set_visible(has_results);
             search_status.set_visible(!has_results);
-            if !has_results {
+            search_count_label.set_visible(has_results);
+            if has_results {
+                let text = if count >= SEARCH_RESULT_LIMIT {
+                    format!(
+                        "Showing top {SEARCH_RESULT_LIMIT} matches — refine your search to narrow results"
+                    )
+                } else {
+                    pluralize(count, "matching package", "matching packages")
+                };
+                search_count_label.set_label(&text);
+            } else {
                 search_status.set_title("No Matching Packages");
                 search_status.set_description(Some(
                     "Try a different query or enable All RPMs for libraries and -devel packages.",
                 ));
             }
-            let entries: Vec<gtk::glib::BoxedAnyObject> = st
+            let entries: Vec<PackageRowObject> = st
                 .search_results
                 .iter()
                 .map(|pkg| {
-                    gtk::glib::BoxedAnyObject::new(PackageRowEntry::new(
+                    PackageRowObject::new(PackageRowEntry::new(
                         pkg.clone(),
                         false,
                         None,
@@ -809,7 +828,6 @@ pub fn build_window(
         let updates_page = updates_page.clone();
         let update_all_btn = update_all_btn.clone();
         Rc::new(move || {
-            state.borrow_mut().dirty_tabs.updates = false;
             let st = state.borrow();
             if !st.updates_loaded {
                 updates_list_scroll.set_visible(false);
@@ -830,28 +848,15 @@ pub fn build_window(
                 return;
             }
 
-            let update_keys: HashSet<(&str, &str)> = st
-                .updates
-                .iter()
-                .map(|u| (u.name.as_str(), u.arch.as_str()))
-                .collect();
-            let mut installed_versions: HashMap<(&str, &str), String> =
-                HashMap::with_capacity(update_keys.len());
-            for inst in &st.installed {
-                let key = (inst.name.as_str(), inst.arch.as_str());
-                if update_keys.contains(&key) {
-                    installed_versions.insert(key, inst.display_version());
-                }
-            }
-
-            let entries: Vec<gtk::glib::BoxedAnyObject> = st
+            let installed_versions = collect_installed_versions(&st.updates, &st.installed);
+            let entries: Vec<PackageRowObject> = st
                 .updates
                 .iter()
                 .map(|pkg| {
                     let old_ver = installed_versions
                         .get(&(pkg.name.as_str(), pkg.arch.as_str()))
                         .cloned();
-                    gtk::glib::BoxedAnyObject::new(PackageRowEntry::new(
+                    PackageRowObject::new(PackageRowEntry::new(
                         pkg.clone(),
                         true,
                         old_ver,
@@ -871,27 +876,29 @@ pub fn build_window(
         let installed_store = installed_store.clone();
         let installed_list_scroll = installed_list_scroll.clone();
         let installed_status = installed_status.clone();
+        let installed_count_label = installed_count_label.clone();
         Rc::new(move || {
-            state.borrow_mut().dirty_tabs.installed = false;
             let st = state.borrow();
             if !st.installed_loaded {
+                installed_count_label.set_visible(false);
                 installed_list_scroll.set_visible(false);
                 installed_status.set_visible(true);
                 return;
             }
             let filter = st.installed_filter.trim();
-            let entries: Vec<gtk::glib::BoxedAnyObject> = st
+            let mut scope_total = 0usize;
+            let entries: Vec<PackageRowObject> = st
                 .installed
                 .iter()
                 .filter(|p| !st.user_installed_only || p.is_user_installed())
+                .inspect(|_| scope_total += 1)
                 .filter(|p| {
                     filter.is_empty()
                         || contains_ascii_icase(&p.name, filter)
                         || contains_ascii_icase(&p.summary, filter)
                 })
-                .take(300)
                 .map(|pkg| {
-                    gtk::glib::BoxedAnyObject::new(PackageRowEntry::new(
+                    PackageRowObject::new(PackageRowEntry::new(
                         pkg.clone(),
                         false,
                         None,
@@ -902,9 +909,20 @@ pub fn build_window(
                     ))
                 })
                 .collect();
-            let empty = entries.is_empty();
+            let shown = entries.len();
+            let empty = shown == 0;
             installed_list_scroll.set_visible(!empty);
             installed_status.set_visible(empty);
+            installed_count_label.set_visible(st.installed_loaded && (!empty || scope_total > 0));
+            if st.installed_loaded {
+                installed_count_label.set_label(&format_installed_summary(
+                    shown,
+                    scope_total,
+                    st.installed.len(),
+                    st.user_installed_only,
+                    filter,
+                ));
+            }
             if empty {
                 installed_status.set_title("No Matching Installed Packages");
                 installed_status.set_description(Some(
@@ -931,87 +949,39 @@ pub fn build_window(
             let detail_data = {
                 let st = state.borrow();
                 match (&st.active_detail_handle, &st.active_detail_base) {
-                    (Some(handle), Some(pkg)) => {
-                        let has_up = st.updates.iter().any(|u| {
-                            u.name == pkg.name && (pkg.arch.is_empty() || u.arch == pkg.arch)
-                        });
-                        Some((
-                            handle.clone(),
-                            pkg.clone(),
-                            DetailViewState {
-                                queue_mode: st.queue_mode,
-                                queued: st.queue.get(&pkg.name, &pkg.arch),
-                                has_update: has_up,
-                                is_loading_details: st.active_detail_loading,
-                                action_sensitive: st.actions_enabled(),
-                            },
-                        ))
-                    }
+                    (Some(handle), Some(pkg)) => Some((
+                        handle.clone(),
+                        pkg.clone(),
+                        detail_view_state(&st, pkg, st.active_detail_loading),
+                    )),
                     _ => None,
                 }
             };
             if let Some((handle, pkg, view)) = detail_data {
-                handle.update(&pkg, view, &handle_action);
+                handle.update(&pkg, &view, &handle_action);
             }
         })
     };
 
-    let sync_active_tab = {
-        let stack = stack.clone();
-        let sync_search = sync_search_view.clone();
-        let sync_updates = sync_updates_view.clone();
-        let sync_installed = sync_installed_view.clone();
-        Rc::new(move || match stack.visible_child_name().as_deref() {
-            Some("search") => sync_search(),
-            Some("updates") => sync_updates(),
-            Some("installed") => sync_installed(),
-            _ => {}
-        })
-    };
-
+    // Update row presentation (queued badges, queue mode, sensitivity, compact layout) in place
+    // so GtkListView preserves scroll position and avoids re-splicing ListStores.
     let refresh_visible_lists: Rc<dyn Fn()> = {
         let state = state.clone();
-        let sync_active = sync_active_tab.clone();
+        let search_store = search_store.clone();
+        let updates_store = updates_store.clone();
+        let installed_store = installed_store.clone();
         let sync_detail = sync_detail_view.clone();
         Rc::new(move || {
             {
-                let mut st = state.borrow_mut();
-                st.dirty_tabs.search = true;
-                st.dirty_tabs.updates = true;
-                st.dirty_tabs.installed = true;
+                let st = state.borrow();
+                sync_store_presentation(&search_store, &st);
+                sync_store_presentation(&updates_store, &st);
+                sync_store_presentation(&installed_store, &st);
             }
-            sync_active();
             sync_detail();
         })
     };
     *refresh_slot.borrow_mut() = Some(refresh_visible_lists.clone());
-
-    // Sync hidden tabs lazily when the user switches to them
-    {
-        let state = state.clone();
-        let sync_search = sync_search_view.clone();
-        let sync_updates = sync_updates_view.clone();
-        let sync_installed = sync_installed_view.clone();
-        stack.connect_visible_child_name_notify(move |s| {
-            let dirty = {
-                let st = state.borrow();
-                match s.visible_child_name().as_deref() {
-                    Some("search") => st.dirty_tabs.search,
-                    Some("updates") => st.dirty_tabs.updates,
-                    Some("installed") => st.dirty_tabs.installed,
-                    _ => false,
-                }
-            };
-            if dirty {
-                match s.visible_child_name().as_deref() {
-                    Some("search") => sync_search(),
-                    Some("updates") => sync_updates(),
-                    Some("installed") => sync_installed(),
-                    _ => {}
-                }
-            }
-        });
-    }
 
     // Wire breakpoint compact mode after refresh_visible_lists exists
     if let Ok(cond) = adw::BreakpointCondition::parse("max-width: 580sp") {
@@ -1429,7 +1399,7 @@ pub fn build_window(
                         }
                         sync_search();
                     }
-                    AppEvent::PackageDetails(pkg) => {
+                    AppEvent::PackageDetails(mut pkg) => {
                         let matches_active = {
                             let st = state.borrow();
                             st.active_detail_pkg.as_deref() == Some(pkg.name.as_str())
@@ -1441,6 +1411,14 @@ pub fn build_window(
                         if matches_active {
                             {
                                 let mut st = state.borrow_mut();
+                                if !pkg.is_installed
+                                    && st.updates.iter().any(|u| {
+                                        u.name == pkg.name
+                                            && (pkg.arch.is_empty() || u.arch == pkg.arch)
+                                    })
+                                {
+                                    pkg.is_installed = true;
+                                }
                                 st.active_detail_base = Some(*pkg);
                                 st.active_detail_loading = false;
                             }
@@ -1477,9 +1455,17 @@ pub fn build_window(
                             st.installed = installed;
                         }
                         sync_installed();
-                        if state.borrow().updates_loaded {
-                            sync_updates();
+                        {
+                            let st = state.borrow();
+                            if st.updates_loaded {
+                                sync_updates_installed_versions(
+                                    &updates_store,
+                                    &st.updates,
+                                    &st.installed,
+                                );
+                            }
                         }
+                        sync_detail();
                     }
                     AppEvent::ReposLoaded(repos) => {
                         let was_loaded = {
@@ -2129,5 +2115,190 @@ fn populate_repos_list(
         }
 
         list.append(&row);
+    }
+}
+
+fn enrich_initial_detail_pkg(st: &UiState, pkg: &Package) -> Package {
+    let mut initial = pkg.clone();
+    if let Some(inst) = st
+        .installed
+        .iter()
+        .find(|i| i.name == pkg.name && (pkg.arch.is_empty() || i.arch == pkg.arch))
+    {
+        initial.is_installed = true;
+        if initial.from_repo_id.is_empty() {
+            initial.from_repo_id = inst.from_repo_id.clone();
+        }
+        if initial.reason.is_empty() {
+            initial.reason = inst.reason.clone();
+        }
+    } else if st
+        .updates
+        .iter()
+        .any(|u| u.name == pkg.name && (pkg.arch.is_empty() || u.arch == pkg.arch))
+    {
+        initial.is_installed = true;
+    }
+    initial
+}
+
+fn detail_view_state(st: &UiState, pkg: &Package, is_loading_details: bool) -> DetailViewState {
+    let inst_pkg = st
+        .installed
+        .iter()
+        .find(|i| i.name == pkg.name && (pkg.arch.is_empty() || i.arch == pkg.arch));
+    let up_pkg = st
+        .updates
+        .iter()
+        .find(|u| u.name == pkg.name && (pkg.arch.is_empty() || u.arch == pkg.arch));
+    let installed_version = inst_pkg
+        .map(Package::display_version)
+        .or_else(|| pkg.is_installed.then(|| pkg.display_version()));
+    let update_version = up_pkg.map(Package::display_version);
+    DetailViewState {
+        queue_mode: st.queue_mode,
+        queued: st.queue.get(&pkg.name, &pkg.arch),
+        has_update: up_pkg.is_some(),
+        installed_version,
+        update_version,
+        is_loading_details,
+        action_sensitive: st.actions_enabled(),
+    }
+}
+
+fn collect_installed_versions<'a>(
+    updates: &'a [Package],
+    installed: &'a [Package],
+) -> HashMap<(&'a str, &'a str), String> {
+    let update_keys: HashSet<(&str, &str)> = updates
+        .iter()
+        .map(|u| (u.name.as_str(), u.arch.as_str()))
+        .collect();
+    let mut installed_versions = HashMap::with_capacity(update_keys.len());
+    for inst in installed {
+        let key = (inst.name.as_str(), inst.arch.as_str());
+        if update_keys.contains(&key) {
+            installed_versions.insert(key, inst.display_version());
+        }
+    }
+    installed_versions
+}
+
+fn sync_store_presentation(store: &gtk::gio::ListStore, st: &UiState) {
+    let action_sensitive = st.actions_enabled();
+    for idx in 0..store.n_items() {
+        if let Some(obj) = store.item(idx).and_downcast::<PackageRowObject>() {
+            let queued = obj
+                .pkg_key()
+                .and_then(|(name, arch)| st.queue.get(&name, &arch));
+            obj.update_presentation(st.queue_mode, queued, action_sensitive, st.compact_rows);
+        }
+    }
+}
+
+fn sync_updates_installed_versions(
+    updates_store: &gtk::gio::ListStore,
+    updates: &[Package],
+    installed: &[Package],
+) {
+    let installed_versions = collect_installed_versions(updates, installed);
+    for idx in 0..updates_store.n_items() {
+        if let Some(obj) = updates_store.item(idx).and_downcast::<PackageRowObject>() {
+            let old_ver = obj.pkg_key().and_then(|(name, arch)| {
+                installed_versions
+                    .get(&(name.as_str(), arch.as_str()))
+                    .cloned()
+            });
+            obj.set_installed_version(old_ver);
+        }
+    }
+}
+
+fn format_installed_summary(
+    shown: usize,
+    scope_total: usize,
+    total_installed: usize,
+    user_only: bool,
+    filter: &str,
+) -> String {
+    let scope = if user_only {
+        "user-installed"
+    } else {
+        "installed"
+    };
+    if !filter.trim().is_empty() {
+        format!("{shown} of {scope_total} {scope}")
+    } else if user_only {
+        format!("{shown} user-installed ({total_installed} total)")
+    } else {
+        format!("{} installed", pluralize(shown, "package", "packages"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UiState, detail_view_state, enrich_initial_detail_pkg, format_installed_summary};
+    use crate::model::Package;
+
+    fn pkg_stub(name: &str, version: &str, is_installed: bool) -> Package {
+        Package {
+            name: name.into(),
+            epoch: "0".into(),
+            version: version.into(),
+            release: "1.fc43".into(),
+            arch: "x86_64".into(),
+            evr: format!("{version}-1.fc43"),
+            nevra: format!("{name}-{version}-1.fc43.x86_64"),
+            full_nevra: format!("{name}-0:{version}-1.fc43.x86_64"),
+            repo_id: if is_installed { "@System" } else { "updates" }.into(),
+            from_repo_id: if is_installed { "fedora" } else { "" }.into(),
+            is_installed,
+            install_size: 1024,
+            download_size: 512,
+            summary: "Test package".into(),
+            description: String::new(),
+            url: String::new(),
+            license: "MIT".into(),
+            reason: if is_installed { "user" } else { "" }.into(),
+            vendor: String::new(),
+            group: String::new(),
+            requires: vec![],
+            provides: vec![],
+            files: vec![],
+        }
+    }
+
+    #[test]
+    fn enrich_initial_detail_preserves_installed_state_from_updates_tab() {
+        let mut st = UiState::default();
+        st.installed.push(pkg_stub("btop", "1.3.0", true));
+        let update_row = pkg_stub("btop", "1.4.0", false);
+        st.updates.push(update_row.clone());
+
+        let enriched = enrich_initial_detail_pkg(&st, &update_row);
+        assert!(enriched.is_installed);
+        assert_eq!(enriched.reason, "user");
+        assert_eq!(enriched.from_repo_id, "fedora");
+
+        let view = detail_view_state(&st, &enriched, true);
+        assert!(view.has_update);
+        assert_eq!(view.installed_version.as_deref(), Some("1.3.0-1.fc43"));
+        assert_eq!(view.update_version.as_deref(), Some("1.4.0-1.fc43"));
+    }
+
+    #[test]
+    fn installed_summary_formats_user_all_and_filtered_counts() {
+        assert_eq!(
+            format_installed_summary(142, 142, 2140, true, ""),
+            "142 user-installed (2140 total)"
+        );
+        assert_eq!(
+            format_installed_summary(2140, 2140, 2140, false, ""),
+            "2140 packages installed"
+        );
+        assert_eq!(
+            format_installed_summary(12, 142, 2140, true, "gtk"),
+            "12 of 142 user-installed"
+        );
     }
 }

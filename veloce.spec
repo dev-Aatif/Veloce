@@ -41,6 +41,7 @@ directory = "vendor"
 EOF
 
 %build
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
 export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
 export CARGO_PROFILE_RELEASE_STRIP=false
 cargo build --release --locked --offline
@@ -52,6 +53,7 @@ install -Dpm 0644 data/io.github.veloce.App.metainfo.xml %{buildroot}%{_datadir}
 install -Dpm 0644 data/icons/hicolor/scalable/apps/io.github.veloce.App.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/io.github.veloce.App.svg
 
 %check
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
 export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
 export CARGO_PROFILE_RELEASE_STRIP=false
 cargo test --release --locked --offline

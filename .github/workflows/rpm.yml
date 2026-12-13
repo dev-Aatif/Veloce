@@ -1,0 +1,64 @@
+name: RPM Dry-Run
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'veloce.spec'
+      - '.copr/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'data/**'
+      - '.github/workflows/rpm.yml'
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'veloce.spec'
+      - '.copr/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'data/**'
+      - '.github/workflows/rpm.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rpm-dry-run:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:43
+    steps:
+      - name: Install RPM packaging dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            rust cargo gcc pkgconf-pkg-config \
+            gtk4-devel libadwaita-devel desktop-file-utils appstream \
+            rpm-build make tar xz git
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Cargo crate downloads for vendoring
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: fedora43-vendor-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            fedora43-vendor-
+
+      - name: Build SRPM and RPM dry-run
+        run: |
+          make -f .copr/Makefile srpm outdir="$PWD/dist/srpm"
+          rpmbuild --rebuild --define "_rpmdir $PWD/dist/rpms" dist/srpm/veloce-*.src.rpm

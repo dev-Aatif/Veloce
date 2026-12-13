@@ -11,18 +11,20 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  check-and-rpm:
+  lint-and-test:
     runs-on: ubuntu-latest
     container:
       image: fedora:43
     steps:
-      - name: Install build and packaging dependencies
+      - name: Install build and validation dependencies
         run: |
-          dnf install -y \
+          dnf install -y --setopt=install_weak_deps=False \
             rust cargo clippy gcc pkgconf-pkg-config \
-            gtk4-devel libadwaita-devel desktop-file-utils appstream \
-            rpm-build make tar xz git
+            gtk4-devel libadwaita-devel desktop-file-utils appstream
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,6 +38,18 @@ jobs:
             exit 1
           fi
 
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: fedora43-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            fedora43-cargo-
+
       - name: Lint and test
         run: |
           cargo clippy --locked --all-targets -- -D warnings
@@ -45,6 +59,32 @@ jobs:
         run: |
           desktop-file-validate data/io.github.veloce.App.desktop
           appstreamcli validate --no-net data/io.github.veloce.App.metainfo.xml
+
+  rpm-dry-run:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:43
+    steps:
+      - name: Install RPM packaging dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            rust cargo gcc pkgconf-pkg-config \
+            gtk4-devel libadwaita-devel desktop-file-utils appstream \
+            rpm-build make tar xz git
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Cargo crate downloads for vendoring
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: fedora43-vendor-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            fedora43-vendor-
 
       - name: Build SRPM and RPM dry-run
         run: |

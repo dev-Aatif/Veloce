@@ -14,7 +14,7 @@ srpm:
 		command -v xz >/dev/null 2>&1 || missing="$$missing xz"; \
 		command -v git >/dev/null 2>&1 || missing="$$missing git"; \
 		if [ -n "$$missing" ]; then \
-			dnf -y install $$missing; \
+			dnf -y --setopt=install_weak_deps=False install $$missing; \
 		fi; \
 	fi; \
 	cargo_ver="$$(awk -F'"' '/^version = / { print $$2; exit }' Cargo.toml)"; \
@@ -39,7 +39,7 @@ srpm:
 	mkdir -p "$$tmpdir/src"; \
 	tar -xzf "$$tmpdir/Veloce-$${cargo_ver}.tar.gz" -C "$$tmpdir/src"; \
 	cargo vendor --locked --manifest-path "$$tmpdir/src/Veloce-$${cargo_ver}/Cargo.toml" "$$tmpdir/vendor" >/dev/null; \
-	tar -C "$$tmpdir" -cJf "$$tmpdir/veloce-$${cargo_ver}-vendor.tar.xz" vendor; \
+	XZ_OPT="-T0" tar -C "$$tmpdir" -cJf "$$tmpdir/veloce-$${cargo_ver}-vendor.tar.xz" vendor; \
 	rpmbuild -bs \
 		--define "_sourcedir $$tmpdir" \
 		--define "_srcrpmdir $(outdir)" \

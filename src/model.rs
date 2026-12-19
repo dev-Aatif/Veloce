@@ -1266,6 +1266,82 @@ mod tests {
     }
 
     #[test]
+    fn package_display_version_handles_version_release_evr_and_empty() {
+        let mut pkg = sample_pkg("btop", "Resource monitor");
+        pkg.version = "1.4.0".into();
+        pkg.release = "1.fc43".into();
+        pkg.evr = "1.4.0-1.fc43".into();
+        assert_eq!(pkg.display_version(), "1.4.0-1.fc43");
+
+        pkg.version.clear();
+        pkg.release.clear();
+        pkg.evr = "2:3.1-4.fc43".into();
+        assert_eq!(pkg.display_version(), "2:3.1-4.fc43");
+
+        pkg.version = "1.0".into();
+        pkg.release.clear();
+        pkg.evr = "1.0-1.fc43".into();
+        assert_eq!(pkg.display_version(), "1.0-1.fc43");
+
+        pkg.version.clear();
+        pkg.evr.clear();
+        assert_eq!(pkg.display_version(), "");
+    }
+
+    #[test]
+    fn formats_bytes_and_signed_deltas() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1024), "1 KB");
+        assert_eq!(format_bytes(1536 * 1024), "1.5 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
+
+        assert_eq!(format_signed_bytes(0), "+0 B");
+        assert_eq!(format_signed_bytes(2048), "+2 KB");
+        assert_eq!(format_signed_bytes(-2048), "-2 KB");
+    }
+
+    #[test]
+    fn contains_ascii_icase_matches_case_insensitively_and_handles_edges() {
+        assert!(contains_ascii_icase("", ""));
+        assert!(contains_ascii_icase("RipGrep", ""));
+        assert!(!contains_ascii_icase("rg", "ripgrep"));
+        assert!(contains_ascii_icase("RipGrep", "ripg"));
+        assert!(contains_ascii_icase("RipGrep", "GREP"));
+        assert!(contains_ascii_icase("RipGrep", "pgr"));
+        assert!(!contains_ascii_icase("RipGrep", "bat"));
+    }
+
+    #[test]
+    fn transaction_summary_handles_downgrade_and_reinstall() {
+        let item = |action: &str, install_size: u64| TransactionItemPreview {
+            name: "p".into(),
+            evr: "1".into(),
+            arch: "x86_64".into(),
+            repo_id: "fedora".into(),
+            action: action.into(),
+            reason: String::new(),
+            install_size,
+            download_size: 0,
+        };
+        let preview = TransactionPreview::from_items(
+            vec![
+                item("Downgrade", 300),
+                item("Reinstall", 150),
+                item("Replaced", 400),
+            ],
+            vec![],
+            0,
+            false,
+        );
+        assert_eq!(
+            preview.action_summary(),
+            "1 to downgrade · 1 to reinstall · 1 replaced"
+        );
+        assert_eq!(preview.net_install_delta_bytes, 50);
+    }
+
+    #[test]
     fn atomic_write_replaces_file_without_leaving_temp_files() {
         let dir = std::env::temp_dir().join(format!("veloce-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

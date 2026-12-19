@@ -42,8 +42,10 @@ struct UiState {
     updates: Vec<Package>,
     installed: Vec<Package>,
     repos: Vec<RepoInfo>,
+    updates_filter: String,
     installed_filter: String,
     search_debounce: Option<gtk::glib::SourceId>,
+    updates_debounce: Option<gtk::glib::SourceId>,
     installed_debounce: Option<gtk::glib::SourceId>,
     active_detail_pkg: Option<String>,
     active_detail_arch: Option<String>,
@@ -121,6 +123,19 @@ pub fn build_window(
         .build();
 
     // --- 2. Updates Page ---
+    let queue_toggle = gtk::ToggleButton::builder()
+        .child(
+            &adw::ButtonContent::builder()
+                .icon_name("view-list-symbolic")
+                .label("Queue")
+                .build(),
+        )
+        .active(loaded_settings.queue_mode)
+        .tooltip_text("Queue Mode: batch multiple installs and removals")
+        .build();
+    queue_toggle.update_property(&[gtk::accessible::Property::Label(
+        "Queue Mode: batch multiple installs and removals",
+    )]);
     let update_all_btn = gtk::Button::builder()
         .label("Update All")
         .css_classes(["suggested-action"])
@@ -143,8 +158,27 @@ pub fn build_window(
         .css_classes(["title-4"])
         .build();
     updates_toolbar.append(&updates_heading);
+    updates_toolbar.append(&queue_toggle);
     updates_toolbar.append(&refresh_btn);
     updates_toolbar.append(&update_all_btn);
+
+    let updates_filter_entry = gtk::SearchEntry::builder()
+        .placeholder_text("Filter available updates…")
+        .hexpand(true)
+        .visible(false)
+        .build();
+    let updates_count_label = gtk::Label::builder()
+        .xalign(0.0)
+        .css_classes(["caption", "dim-label", "numeric"])
+        .visible(false)
+        .build();
+    let updates_top_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .build();
+    updates_top_box.append(&updates_toolbar);
+    updates_top_box.append(&updates_filter_entry);
+    updates_top_box.append(&updates_count_label);
 
     let updates_store = gtk::gio::ListStore::new::<PackageRowObject>();
     let updates_status = adw::StatusPage::builder()
@@ -254,20 +288,6 @@ pub fn build_window(
     busy_box.append(&busy_spinner);
     busy_box.append(&busy_label);
 
-    let queue_toggle = gtk::ToggleButton::builder()
-        .child(
-            &adw::ButtonContent::builder()
-                .icon_name("view-list-symbolic")
-                .label("Queue")
-                .build(),
-        )
-        .active(loaded_settings.queue_mode)
-        .tooltip_text("Queue Mode: batch multiple installs and removals")
-        .build();
-    queue_toggle.update_property(&[gtk::accessible::Property::Label(
-        "Queue Mode: batch multiple installs and removals",
-    )]);
-
     let primary_menu = gtk::gio::Menu::new();
     primary_menu.append(Some("Refresh Metadata"), Some("win.refresh"));
     primary_menu.append(Some("Preferences"), Some("win.preferences"));
@@ -288,7 +308,6 @@ pub fn build_window(
         .build();
     header_bar.pack_start(&busy_box);
     header_bar.pack_end(&menu_btn);
-    header_bar.pack_end(&queue_toggle);
 
     let disconnected_banner = adw::Banner::builder()
         .title("Could not connect to dnf5daemon-server")
@@ -618,7 +637,7 @@ pub fn build_window(
         },
     );
     let (updates_scroll_wrap, updates_list_scroll) =
-        virtual_list_container(&updates_toolbar, &updates_list_view, &updates_status);
+        virtual_list_container(&updates_top_box, &updates_list_view, &updates_status);
     let updates_page = stack.add_titled(&updates_scroll_wrap, Some("updates"), "Updates");
     updates_page.set_icon_name(Some("software-update-available-symbolic"));
 
@@ -827,31 +846,44 @@ pub fn build_window(
         let updates_status = updates_status.clone();
         let updates_page = updates_page.clone();
         let update_all_btn = update_all_btn.clone();
+        let updates_filter_entry = updates_filter_entry.clone();
+        let updates_count_label = updates_count_label.clone();
         Rc::new(move || {
             let st = state.borrow();
             if !st.updates_loaded {
+                updates_filter_entry.set_visible(false);
+                updates_count_label.set_visible(false);
                 updates_list_scroll.set_visible(false);
                 updates_status.set_visible(true);
                 update_all_btn.set_sensitive(false);
                 return;
             }
-            let has_updates = !st.updates.is_empty();
+            let total = st.updates.len();
+            let has_updates = total > 0;
+            updates_page.set_badge_number(total as u32);
             update_all_btn.set_sensitive(has_updates && st.actions_enabled());
-            updates_list_scroll.set_visible(has_updates);
-            updates_status.set_visible(!has_updates);
-            updates_status.set_title("System Up to Date");
-            updates_status.set_description(Some("No RPM updates are currently available."));
-            updates_page.set_badge_number(st.updates.len() as u32);
+            updates_filter_entry.set_visible(has_updates);
 
             if !has_updates {
+                updates_count_label.set_visible(false);
+                updates_list_scroll.set_visible(false);
+                updates_status.set_title("System Up to Date");
+                updates_status.set_description(Some("No RPM updates are currently available."));
+                updates_status.set_visible(true);
                 updates_store.remove_all();
                 return;
             }
 
+            let filter = st.updates_filter.trim();
             let installed_versions = collect_installed_versions(&st.updates, &st.installed);
             let entries: Vec<PackageRowObject> = st
                 .updates
                 .iter()
+                .filter(|p| {
+                    filter.is_empty()
+                        || contains_ascii_icase(&p.name, filter)
+                        || contains_ascii_icase(&p.summary, filter)
+                })
                 .map(|pkg| {
                     let old_ver = installed_versions
                         .get(&(pkg.name.as_str(), pkg.arch.as_str()))
@@ -867,6 +899,18 @@ pub fn build_window(
                     ))
                 })
                 .collect();
+            let shown = entries.len();
+            let empty = shown == 0;
+            updates_list_scroll.set_visible(!empty);
+            updates_status.set_visible(empty);
+            updates_count_label.set_visible(true);
+            updates_count_label.set_label(&format_updates_summary(shown, total, filter));
+            if empty {
+                updates_status.set_title("No Matching Updates");
+                updates_status.set_description(Some(
+                    "Try clearing the filter to view all available updates.",
+                ));
+            }
             updates_store.splice(0, updates_store.n_items(), &entries);
         })
     };
@@ -1094,6 +1138,29 @@ pub fn build_window(
         });
     }
 
+    // Debounced updates filter
+    {
+        let state = state.clone();
+        let sync_updates = sync_updates_view.clone();
+        updates_filter_entry.connect_search_changed(move |entry| {
+            let text = entry.text().to_string();
+            if let Some(id) = state.borrow_mut().updates_debounce.take() {
+                id.remove();
+            }
+            let st_clone = state.clone();
+            let sync = sync_updates.clone();
+            let source_id = gtk::glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                {
+                    let mut st = st_clone.borrow_mut();
+                    st.updates_debounce = None;
+                    st.updates_filter = text;
+                }
+                sync();
+            });
+            state.borrow_mut().updates_debounce = Some(source_id);
+        });
+    }
+
     // Updates tab buttons
     {
         let state = state.clone();
@@ -1267,6 +1334,7 @@ pub fn build_window(
     if let Some(trigger) = gtk::ShortcutTrigger::parse_string("<Control>f") {
         let stack_ref = stack.clone();
         let search_ref = search_entry.clone();
+        let updates_ref = updates_filter_entry.clone();
         let installed_ref = installed_filter_entry.clone();
         let nav_ref = nav_view.clone();
         let root_ref = root_nav_page.clone();
@@ -1281,11 +1349,17 @@ pub fn build_window(
                 {
                     nav_ref.pop_to_page(&root_ref);
                 }
-                if stack_ref.visible_child_name().as_deref() == Some("installed") {
-                    installed_ref.grab_focus();
-                } else {
-                    stack_ref.set_visible_child_name("search");
-                    search_ref.grab_focus();
+                match stack_ref.visible_child_name().as_deref() {
+                    Some("installed") => {
+                        installed_ref.grab_focus();
+                    }
+                    Some("updates") if updates_ref.is_visible() => {
+                        updates_ref.grab_focus();
+                    }
+                    _ => {
+                        stack_ref.set_visible_child_name("search");
+                        search_ref.grab_focus();
+                    }
                 }
                 gtk::glib::Propagation::Stop
             })),
@@ -2214,6 +2288,17 @@ fn sync_updates_installed_versions(
     }
 }
 
+fn format_updates_summary(shown: usize, total: usize, filter: &str) -> String {
+    if !filter.trim().is_empty() {
+        format!(
+            "{shown} of {}",
+            pluralize(total, "available update", "available updates")
+        )
+    } else {
+        pluralize(total, "available update", "available updates")
+    }
+}
+
 fn format_installed_summary(
     shown: usize,
     scope_total: usize,
@@ -2237,7 +2322,10 @@ fn format_installed_summary(
 
 #[cfg(test)]
 mod tests {
-    use super::{UiState, detail_view_state, enrich_initial_detail_pkg, format_installed_summary};
+    use super::{
+        UiState, detail_view_state, enrich_initial_detail_pkg, format_installed_summary,
+        format_updates_summary,
+    };
     use crate::model::Package;
 
     fn pkg_stub(name: &str, version: &str, is_installed: bool) -> Package {
@@ -2299,6 +2387,20 @@ mod tests {
         assert_eq!(
             format_installed_summary(12, 142, 2140, true, "gtk"),
             "12 of 142 user-installed"
+        );
+    }
+
+    #[test]
+    fn updates_summary_formats_all_and_filtered_counts() {
+        assert_eq!(format_updates_summary(1, 1, ""), "1 available update");
+        assert_eq!(format_updates_summary(15, 15, ""), "15 available updates");
+        assert_eq!(
+            format_updates_summary(3, 15, "kernel"),
+            "3 of 15 available updates"
+        );
+        assert_eq!(
+            format_updates_summary(0, 1, "zzz"),
+            "0 of 1 available update"
         );
     }
 }

@@ -73,7 +73,7 @@ Packages are built natively for Fedora 43, 44, and 45 via [gumzilla/veloce](http
   <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/02-updates.png" alt="Updates tab"><br>
-      <sub><b>Updates</b> — Available updates &amp; 1-click Update All</sub>
+      <sub><b>Updates</b> — Filterable updates, Queue Mode &amp; 1-click Update All</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/03-installed.png" alt="Installed tab"><br>

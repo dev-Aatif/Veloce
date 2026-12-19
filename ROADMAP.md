@@ -46,8 +46,10 @@ Focus on validating Veloce as a daily driver on COPR:
 - **Live `Goal::cancel` edge cases:** Verify cancellation behavior across both the DNF download phase and the post-download RPM scriptlet/install boundary on Fedora.
 - ~~Deprecate GitHub Releases & retire self-updater~~ — done: retired `.github/workflows/release.yml`, `scripts/package-release.sh`, and `src/updater.rs` so Fedora COPR is the sole binary release channel and `dnf5` owns all upgrades.
 - **Responsive layout & error copy polish:** Improve narrow-window header/action-bar wrapping and translate raw D-Bus/Polkit error strings into clearer user-facing messages.
-- **Queue-action scroll preservation:** Fix `GtkListView` jumping back to the top when queuing/unqueuing items (caused by full `ListStore::splice(0, n_items, ...)` resets in `src/ui/mod.rs`), updating only the affected row or preserving the `ScrolledWindow` adjustment so users can rapidly queue multiple updates or packages in one pass.
-- **Expanded unit test coverage (`src/model.rs`):** Add targeted unit tests for `Package::display_version`, `format_bytes`, `contains_ascii_icase`, and `TransactionPreview` action breakdown for `Downgrade` and `Reinstall`.
+- ~~Move Queue toggle into the Updates toolbar~~ — done: relocated `queue_toggle` from the main header bar into `updates_toolbar` on the **Updates** tab, keeping the header bar cleaner.
+- ~~Updates filter/search bar~~ — done: added a debounced `GtkSearchEntry` filter bar and count summary to the **Updates** tab (with `Ctrl+F` focus support) to filter available updates by package name or summary.
+- ~~Queue-action scroll preservation~~ — done: `PackageRowObject::update_presentation` and `sync_store_presentation` update rows in place without re-splicing `ListStore`s, preserving `GtkListView` scroll position on queue/unqueue actions.
+- ~~Expanded unit test coverage (`src/model.rs`)~~ — done: added unit tests for `Package::display_version`, `format_bytes` / `format_signed_bytes`, `contains_ascii_icase`, and `TransactionPreview` action breakdown for `Downgrade` and `Reinstall`.
 
 ### `v0.2.0` — Fedora COPR & Essential RPM Workflows
 

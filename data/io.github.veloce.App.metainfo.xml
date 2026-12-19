@@ -70,6 +70,16 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.1.6" date="2026-12-19">
+      <description>
+        <p>Streamline the Updates tab workflow and expand unit test coverage.</p>
+        <ul>
+          <li>Move the Queue Mode toggle from the main header bar into the Updates toolbar.</li>
+          <li>Add a debounced filter bar, live count summary, and Ctrl+F focus to the Updates tab.</li>
+          <li>Expand unit tests for package version formatting, byte deltas, and Downgrade/Reinstall summaries.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.5" date="2026-12-13">
       <description>
         <p>Fix core package-flow trust bugs and preserve list scroll state.</p>

@@ -191,15 +191,21 @@ pub fn build_window(
     updates_main_only_switch.update_relation(&[gtk::accessible::Relation::LabelledBy(&[
         updates_main_only_label.upcast_ref()
     ])]);
+    let updates_filter_controls = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .halign(gtk::Align::End)
+        .build();
+    updates_filter_controls.append(&queue_visible_btn);
+    updates_filter_controls.append(&updates_main_only_label);
+    updates_filter_controls.append(&updates_main_only_switch);
     let updates_filter_bar = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(10)
         .visible(false)
         .build();
     updates_filter_bar.append(&updates_filter_entry);
-    updates_filter_bar.append(&queue_visible_btn);
-    updates_filter_bar.append(&updates_main_only_label);
-    updates_filter_bar.append(&updates_main_only_switch);
+    updates_filter_bar.append(&updates_filter_controls);
     let updates_count_label = gtk::Label::builder()
         .xalign(0.0)
         .css_classes(["caption", "dim-label", "numeric"])
@@ -324,6 +330,7 @@ pub fn build_window(
     let primary_menu = gtk::gio::Menu::new();
     primary_menu.append(Some("Refresh Metadata"), Some("win.refresh"));
     primary_menu.append(Some("Preferences"), Some("win.preferences"));
+    primary_menu.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
     primary_menu.append(Some("About Veloce"), Some("win.about"));
     let menu_btn = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
@@ -796,6 +803,16 @@ pub fn build_window(
         });
         window.add_action(&act_about);
     }
+    {
+        let win_weak = window.downgrade();
+        let act_shortcuts = gtk::gio::SimpleAction::new("shortcuts", None);
+        act_shortcuts.connect_activate(move |_, _| {
+            if let Some(win) = win_weak.upgrade() {
+                show_shortcuts_dialog(&win);
+            }
+        });
+        window.add_action(&act_shortcuts);
+    }
 
     // Adaptive breakpoint for narrow windows (handled after refresh_visible_lists below)
 
@@ -1108,6 +1125,11 @@ pub fn build_window(
         let bp = adw::Breakpoint::new(cond);
         bp.add_setter(&view_switcher_bar, "reveal", Some(&true.to_value()));
         bp.add_setter(&view_switcher, "visible", Some(&false.to_value()));
+        bp.add_setter(
+            &updates_filter_bar,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
         let st_apply = state.clone();
         let ref_apply = refresh_visible_lists.clone();
         bp.connect_apply(move |_| {
@@ -1462,6 +1484,7 @@ pub fn build_window(
     // Ctrl+Q (quit) are registered as action accelerators so the menu displays them.
     app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
     app.set_accels_for_action("win.preferences", &["<Control>comma"]);
+    app.set_accels_for_action("win.shortcuts", &["<Control>question"]);
     app.set_accels_for_action("app.quit", &["<Control>q"]);
     if app.lookup_action("quit").is_none() {
         let quit = gtk::gio::SimpleAction::new("quit", None);
@@ -2026,6 +2049,64 @@ struct PreferencesControls<'a> {
     updates_main_only_switch: &'a gtk::Switch,
     all_rpms_switch: &'a gtk::Switch,
     queue_toggle: &'a gtk::ToggleButton,
+}
+
+fn show_shortcuts_dialog(parent: &adw::ApplicationWindow) {
+    let add_group = |page: &adw::PreferencesPage, title: &str, items: &[(&str, &str)]| {
+        let group = adw::PreferencesGroup::builder().title(title).build();
+        for (label, accel) in items {
+            let row = adw::ActionRow::builder().title(*label).build();
+            let badge = gtk::Label::builder()
+                .label(*accel)
+                .css_classes(["caption", "dim-label", "monospace"])
+                .valign(gtk::Align::Center)
+                .build();
+            row.add_suffix(&badge);
+            group.add(&row);
+        }
+        page.add(&group);
+    };
+
+    let page = adw::PreferencesPage::new();
+    add_group(
+        &page,
+        "Navigation",
+        &[
+            ("Switch Tabs", "Alt + 1..4"),
+            ("Focus Search or Filter", "Ctrl + F"),
+            ("Jump from Filter to List", "Down / Enter"),
+            ("Back from Package Details", "Escape"),
+            ("Refresh Metadata", "F5 / Ctrl + R"),
+        ],
+    );
+    add_group(
+        &page,
+        "Package List & Queue",
+        &[
+            ("Move Between Packages", "j / k · ↑ / ↓"),
+            ("Queue or Trigger Selected Row", "Space / x"),
+            ("Queue & Advance", "Shift + ↓ / ↑"),
+            ("Toggle Queue Mode", "Ctrl + Shift + Q"),
+            ("Queue or Unqueue All Visible", "Ctrl + Shift + A"),
+            ("Review & Apply Queue", "Ctrl + Enter"),
+        ],
+    );
+    add_group(
+        &page,
+        "Application",
+        &[
+            ("Preferences", "Ctrl + ,"),
+            ("Keyboard Shortcuts", "Ctrl + ?"),
+            ("Quit", "Ctrl + Q"),
+        ],
+    );
+
+    let dialog = adw::PreferencesDialog::builder()
+        .title("Keyboard Shortcuts")
+        .search_enabled(false)
+        .build();
+    dialog.add(&page);
+    dialog.present(Some(parent));
 }
 
 fn show_preferences_dialog(

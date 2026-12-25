@@ -118,7 +118,27 @@ pub fn show_transaction_preview_dialog(
         .propagate_natural_height(true)
         .child(&list)
         .build();
-    dialog.set_extra_child(Some(&scrolled));
+    if preview.has_errors && !preview.problems.is_empty() {
+        let details = preview.problems.join("\n");
+        let copy_btn = gtk::Button::builder()
+            .label("Copy Conflict Details")
+            .css_classes(["flat"])
+            .halign(gtk::Align::End)
+            .build();
+        copy_btn.connect_clicked(move |btn| {
+            btn.clipboard().set_text(&details);
+            btn.set_label("Copied");
+        });
+        let extra_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .build();
+        extra_box.append(&scrolled);
+        extra_box.append(&copy_btn);
+        dialog.set_extra_child(Some(&extra_box));
+    } else {
+        dialog.set_extra_child(Some(&scrolled));
+    }
 
     dialog.add_response("cancel", "Cancel");
     if preview.has_errors && !preview.allow_erasing {

@@ -54,8 +54,8 @@ Packages are built natively for Fedora 43, 44, and 45 via [gumzilla/veloce](http
 
 - **GNOME-native & lean:** Rust + GTK4 + Libadwaita + `zbus`. No Qt runtime, no Python wrapper, and no always-resident background daemon.
 - **RPM-only clarity:** Focused tabs for **Search**, **Updates**, **Installed**, and **Repos** (including one-line `owner/project` COPR management).
-- **Low-noise defaults:** **Installed** filters to user-installed RPMs (`reason == "user"`), and **Search** prioritizes real apps and CLI tools over `-devel`, `-doc`, and library packages—one toggle away from showing everything.
-- **1-click or Queue Mode:** Apply individual changes immediately or toggle **Queue Mode** to batch mixed installs, upgrades, and removals into a single transaction with full dependency and disk-delta previews.
+- **Low-noise defaults:** **Updates** defaults to main packages (updating them automatically pulls in related sub-packages), **Installed** filters to user-installed RPMs (`reason == "user"`), and **Search** prioritizes real apps and CLI tools over `-devel`, `-doc`, and library packages—each one toggle away from showing everything.
+- **1-click or keyboard-fast Queue Mode:** Apply individual changes immediately or toggle **Queue Mode** (`Ctrl+Shift+Q`) to batch mixed installs, upgrades, and removals using `j`/`k`, `Space`/`x`, `Shift+Up`/`Down`, `Ctrl+Shift+A` (**Queue Visible**), and `Ctrl+Enter` with full dependency and disk-delta previews.
 - **Terminal-friendly:** Copy ready-to-run `dnf5` and `rpm` commands (`info`, `check-update`, `repoquery`, `install`, `remove`) directly from any package detail page.
 - **Direct DNF5 D-Bus integration:** Streams package metadata over `list_fd` pipes with live download progress, cancellable downloads, GPG key prompts, and native Polkit authorization.
 

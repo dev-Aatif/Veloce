@@ -10,7 +10,7 @@ use async_channel::{Receiver, Sender};
 use futures_util::{FutureExt, StreamExt};
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::AsFd;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::process::Command;
@@ -791,6 +791,8 @@ impl BackendWorker {
 
         let mut dl_names: HashMap<String, String> = HashMap::new();
         let mut dl_sizes: HashMap<String, (i64, i64)> = HashMap::new();
+        let mut dl_started: Option<Instant> = None;
+        let mut last_dl_emit: Option<Instant> = None;
         let mut last_fraction: f64 = 0.05;
         let mut saw_after_complete: Option<bool> = None;
         let mut runtime_errors: Vec<String> = Vec::new();
@@ -818,6 +820,8 @@ impl BackendWorker {
                         };
                         dl_names.insert(args.download_id.clone(), desc.clone());
                         dl_sizes.insert(args.download_id, (0, args.total_to_download.max(0)));
+                        dl_started.get_or_insert_with(Instant::now);
+                        last_dl_emit = Some(Instant::now());
                         let sum_tot: i64 = dl_sizes
                             .values()
                             .fold(0, |acc, (_, b)| acc.saturating_add(*b));
@@ -852,29 +856,30 @@ impl BackendWorker {
                         };
                         let frac = (0.5 * ratio).max(last_fraction).clamp(0.0, 0.5);
                         last_fraction = frac;
-                        let label = dl_names
-                            .get(&args.download_id)
-                            .map(String::as_str)
-                            .unwrap_or(&args.download_id);
-                        let status = if sum_tot > 0 {
-                            let pct = (ratio * 100.0).clamp(0.0, 100.0);
-                            format!(
-                                "Downloading {label} · {} / {} ({pct:.0}%)",
-                                format_bytes(sum_dl.max(0) as u64),
-                                format_bytes(sum_tot.max(0) as u64),
-                            )
-                        } else if sum_dl > 0 {
-                            format!(
-                                "Downloading {label} · {}",
-                                format_bytes(sum_dl.max(0) as u64)
-                            )
-                        } else {
-                            format!("Downloading {label}")
-                        };
-                        let _ = self.evt_tx.send(AppEvent::TransactionProgress {
-                            fraction: frac,
-                            status,
-                        }).await;
+
+                        let started = *dl_started.get_or_insert_with(Instant::now);
+                        let is_complete = sum_tot > 0 && sum_dl >= sum_tot;
+                        let should_emit = is_complete
+                            || last_dl_emit
+                                .is_none_or(|t| t.elapsed() >= Duration::from_millis(80));
+                        if should_emit {
+                            let elapsed_secs = started.elapsed().as_secs_f64();
+                            let speed_bps = if sum_dl > 0 && elapsed_secs >= 0.5 {
+                                Some((sum_dl as f64 / elapsed_secs) as u64)
+                            } else {
+                                None
+                            };
+                            let label = dl_names
+                                .get(&args.download_id)
+                                .map(String::as_str)
+                                .unwrap_or(&args.download_id);
+                            let status = format_download_status(label, sum_dl, sum_tot, speed_bps);
+                            let _ = self.evt_tx.try_send(AppEvent::TransactionProgress {
+                                fraction: frac,
+                                status,
+                            });
+                            last_dl_emit = Some(Instant::now());
+                        }
                     }
                 }
                 Some(sig) = dl_end.next() => {
@@ -1314,10 +1319,45 @@ fn get_u64(map: &HashMap<String, OwnedValue>, key: &str) -> Option<u64> {
         .or_else(|| i64::try_from(v.clone()).ok().map(|n| n.max(0) as u64))
 }
 
+fn format_download_status(label: &str, sum_dl: i64, sum_tot: i64, speed_bps: Option<u64>) -> String {
+    let dl = sum_dl.max(0) as u64;
+    if sum_tot > 0 {
+        let tot = sum_tot as u64;
+        let pct = (dl as f64 / tot as f64).clamp(0.0, 1.0) * 100.0;
+        if let Some(bps) = speed_bps.filter(|&b| b > 0) {
+            format!(
+                "Downloading {label} · {} / {} ({pct:.0}% · {}/s)",
+                format_bytes(dl),
+                format_bytes(tot),
+                format_bytes(bps),
+            )
+        } else {
+            format!(
+                "Downloading {label} · {} / {} ({pct:.0}%)",
+                format_bytes(dl),
+                format_bytes(tot),
+            )
+        }
+    } else if dl > 0 {
+        if let Some(bps) = speed_bps.filter(|&b| b > 0) {
+            format!(
+                "Downloading {label} · {} ({}/s)",
+                format_bytes(dl),
+                format_bytes(bps),
+            )
+        } else {
+            format!("Downloading {label} · {}", format_bytes(dl))
+        }
+    } else {
+        format!("Downloading {label}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        enqueue_coalesced, is_session_error, merge_package_details, parse_transaction_item,
+        enqueue_coalesced, format_download_status, is_session_error, merge_package_details,
+        parse_transaction_item,
     };
     use crate::model::{AppCommand, Package};
     use anyhow::anyhow;
@@ -1450,5 +1490,25 @@ mod tests {
         assert_eq!(from_installed.version, "1.3.0");
         assert_eq!(from_installed.download_size, 1024);
         assert_eq!(from_installed.reason, "user");
+    }
+
+    #[test]
+    fn formats_download_status_with_and_without_speed() {
+        assert_eq!(
+            format_download_status("wine", 512 * 1024, 1024 * 1024, Some(2 * 1024 * 1024)),
+            "Downloading wine · 512 KB / 1.0 MB (50% · 2.0 MB/s)"
+        );
+        assert_eq!(
+            format_download_status("wine", 512 * 1024, 1024 * 1024, None),
+            "Downloading wine · 512 KB / 1.0 MB (50%)"
+        );
+        assert_eq!(
+            format_download_status("wine", 1024 * 1024, 0, Some(512 * 1024)),
+            "Downloading wine · 1.0 MB (512 KB/s)"
+        );
+        assert_eq!(
+            format_download_status("wine", 0, 0, None),
+            "Downloading wine"
+        );
     }
 }

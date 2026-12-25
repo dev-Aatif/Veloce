@@ -1,5 +1,5 @@
 Name:           veloce
-Version:        0.1.6
+Version:        0.1.7
 Release:        1%{?dist}
 Summary:        Fast, GNOME-native DNF5 package manager for Fedora
 
@@ -69,6 +69,12 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/io.github.veloce
 %{_datadir}/icons/hicolor/scalable/apps/io.github.veloce.App.svg
 
 %changelog
+* Fri Dec 25 2026 Veloce Contributors <Aatiff.P@proton.me> - 0.1.7-1
+- Default Updates tab to main packages only with a Main packages toggle and Preferences option
+- Add keyboard-first package list navigation and bulk Queue Visible controls (Space/x, Shift+Up/Down, j/k, Ctrl+Shift+Q/A, Ctrl+Enter, Alt+1..4, Escape)
+- Throttle DNF5 download progress updates (~12 Hz) with live download speed display
+- Guard repository toggle switches while in flight to prevent overlapping D-Bus session resets
+
 * Sat Dec 19 2026 Veloce Contributors <Aatiff.P@proton.me> - 0.1.6-1
 - Move Queue Mode toggle from the header bar into the Updates toolbar
 - Add a debounced filter bar, count summary, and Ctrl+F focus to the Updates tab

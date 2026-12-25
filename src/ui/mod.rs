@@ -11,7 +11,9 @@ use adw::gtk;
 use adw::prelude::*;
 use async_channel::{Receiver, Sender};
 use detail_page::{DetailPageHandle, DetailViewState};
-use package_row::{PackageRowEntry, PackageRowObject, create_package_list_view};
+use package_row::{
+    PackageRowEntry, PackageRowObject, create_package_list_view, focus_package_list_view,
+};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -27,6 +29,7 @@ struct UiState {
     queue: PendingQueue,
     include_low_level_search: bool,
     user_installed_only: bool,
+    updates_main_only: bool,
     default_allow_erasing: bool,
     transaction_in_progress: bool,
     transaction_uncancellable: bool,
@@ -71,6 +74,7 @@ pub fn build_window(
         queue_mode: loaded_settings.queue_mode,
         include_low_level_search: loaded_settings.include_low_level_search,
         user_installed_only: loaded_settings.user_installed_only,
+        updates_main_only: loaded_settings.updates_main_only,
         default_allow_erasing: loaded_settings.default_allow_erasing,
         settings: loaded_settings.clone(),
         ..Default::default()
@@ -131,10 +135,10 @@ pub fn build_window(
                 .build(),
         )
         .active(loaded_settings.queue_mode)
-        .tooltip_text("Queue Mode: batch multiple installs and removals")
+        .tooltip_text("Queue Mode (Ctrl+Shift+Q): batch multiple installs, updates, and removals")
         .build();
     queue_toggle.update_property(&[gtk::accessible::Property::Label(
-        "Queue Mode: batch multiple installs and removals",
+        "Queue Mode (Ctrl+Shift+Q): batch multiple installs, updates, and removals",
     )]);
     let update_all_btn = gtk::Button::builder()
         .label("Update All")
@@ -165,8 +169,37 @@ pub fn build_window(
     let updates_filter_entry = gtk::SearchEntry::builder()
         .placeholder_text("Filter available updates…")
         .hexpand(true)
+        .build();
+    let queue_visible_btn = gtk::Button::builder()
+        .label("Queue Visible")
+        .css_classes(["flat"])
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .tooltip_text("Queue or unqueue all visible updates (Ctrl+Shift+A)")
+        .build();
+    let updates_main_only_switch = gtk::Switch::builder()
+        .active(loaded_settings.updates_main_only)
+        .valign(gtk::Align::Center)
+        .tooltip_text(
+            "Show main packages only — updating them automatically pulls in related sub-packages and dependencies",
+        )
+        .build();
+    let updates_main_only_label = gtk::Label::builder()
+        .label("Main packages")
+        .css_classes(["caption"])
+        .build();
+    updates_main_only_switch.update_relation(&[gtk::accessible::Relation::LabelledBy(&[
+        updates_main_only_label.upcast_ref()
+    ])]);
+    let updates_filter_bar = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
         .visible(false)
         .build();
+    updates_filter_bar.append(&updates_filter_entry);
+    updates_filter_bar.append(&queue_visible_btn);
+    updates_filter_bar.append(&updates_main_only_label);
+    updates_filter_bar.append(&updates_main_only_switch);
     let updates_count_label = gtk::Label::builder()
         .xalign(0.0)
         .css_classes(["caption", "dim-label", "numeric"])
@@ -177,7 +210,7 @@ pub fn build_window(
         .spacing(6)
         .build();
     updates_top_box.append(&updates_toolbar);
-    updates_top_box.append(&updates_filter_entry);
+    updates_top_box.append(&updates_filter_bar);
     updates_top_box.append(&updates_count_label);
 
     let updates_store = gtk::gio::ListStore::new::<PackageRowObject>();
@@ -346,6 +379,7 @@ pub fn build_window(
     let queue_apply_btn = gtk::Button::builder()
         .label("Review & Apply")
         .css_classes(["suggested-action"])
+        .tooltip_text("Review & apply queued changes (Ctrl+Enter)")
         .build();
     let queue_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -417,6 +451,7 @@ pub fn build_window(
     let sync_tx_controls: Rc<dyn Fn()> = {
         let state = state.clone();
         let update_all_btn = update_all_btn.clone();
+        let queue_visible_btn = queue_visible_btn.clone();
         let queue_clear_btn = queue_clear_btn.clone();
         let queue_apply_btn = queue_apply_btn.clone();
         let progress_cancel_btn = progress_cancel_btn.clone();
@@ -427,6 +462,7 @@ pub fn build_window(
             let busy = !st.actions_enabled();
             let has_updates = !st.updates.is_empty();
             update_all_btn.set_sensitive(has_updates && !busy);
+            queue_visible_btn.set_sensitive(!busy);
             queue_clear_btn.set_sensitive(!busy);
             queue_apply_btn.set_sensitive(!busy);
             repos_list.set_sensitive(!busy);
@@ -461,8 +497,9 @@ pub fn build_window(
                     pluralize(count, "change", "changes")
                 )));
             } else {
-                queue_toggle
-                    .set_tooltip_text(Some("Queue Mode: batch multiple installs and removals"));
+                queue_toggle.set_tooltip_text(Some(
+                    "Queue Mode (Ctrl+Shift+Q): batch multiple installs, updates, and removals",
+                ));
             }
 
             clear_listbox(&queue_popover_list);
@@ -716,6 +753,7 @@ pub fn build_window(
         let st_prefs = state.clone();
         let send_prefs = send_cmd.clone();
         let user_sw = user_only_switch.clone();
+        let main_up_sw = updates_main_only_switch.clone();
         let all_sw = all_rpms_switch.clone();
         let q_btn = queue_toggle.clone();
         let toast_prefs = toast_overlay.clone();
@@ -725,9 +763,12 @@ pub fn build_window(
                 show_preferences_dialog(
                     &win,
                     &st_prefs,
-                    &user_sw,
-                    &all_sw,
-                    &q_btn,
+                    &PreferencesControls {
+                        user_only_switch: &user_sw,
+                        updates_main_only_switch: &main_up_sw,
+                        all_rpms_switch: &all_sw,
+                        queue_toggle: &q_btn,
+                    },
                     &send_prefs,
                     &toast_prefs,
                 );
@@ -846,12 +887,14 @@ pub fn build_window(
         let updates_status = updates_status.clone();
         let updates_page = updates_page.clone();
         let update_all_btn = update_all_btn.clone();
-        let updates_filter_entry = updates_filter_entry.clone();
+        let updates_filter_bar = updates_filter_bar.clone();
+        let queue_visible_btn = queue_visible_btn.clone();
         let updates_count_label = updates_count_label.clone();
         Rc::new(move || {
             let st = state.borrow();
             if !st.updates_loaded {
-                updates_filter_entry.set_visible(false);
+                updates_filter_bar.set_visible(false);
+                queue_visible_btn.set_visible(false);
                 updates_count_label.set_visible(false);
                 updates_list_scroll.set_visible(false);
                 updates_status.set_visible(true);
@@ -862,9 +905,10 @@ pub fn build_window(
             let has_updates = total > 0;
             updates_page.set_badge_number(total as u32);
             update_all_btn.set_sensitive(has_updates && st.actions_enabled());
-            updates_filter_entry.set_visible(has_updates);
+            updates_filter_bar.set_visible(has_updates);
 
             if !has_updates {
+                queue_visible_btn.set_visible(false);
                 updates_count_label.set_visible(false);
                 updates_list_scroll.set_visible(false);
                 updates_status.set_title("System Up to Date");
@@ -875,10 +919,22 @@ pub fn build_window(
             }
 
             let filter = st.updates_filter.trim();
+            let effective_main_only = st.updates_main_only && st.installed_loaded;
+            let primary_keys = if effective_main_only {
+                collect_primary_installed_keys(&st.installed)
+            } else {
+                HashSet::new()
+            };
             let installed_versions = collect_installed_versions(&st.updates, &st.installed);
+            let mut scope_total = 0usize;
             let entries: Vec<PackageRowObject> = st
                 .updates
                 .iter()
+                .filter(|p| {
+                    !effective_main_only
+                        || primary_keys.contains(&(p.name.as_str(), p.arch.as_str()))
+                })
+                .inspect(|_| scope_total += 1)
                 .filter(|p| {
                     filter.is_empty()
                         || contains_ascii_icase(&p.name, filter)
@@ -901,15 +957,35 @@ pub fn build_window(
                 .collect();
             let shown = entries.len();
             let empty = shown == 0;
+            queue_visible_btn.set_visible(st.queue_mode && !empty);
+            queue_visible_btn.set_sensitive(st.actions_enabled());
             updates_list_scroll.set_visible(!empty);
             updates_status.set_visible(empty);
             updates_count_label.set_visible(true);
-            updates_count_label.set_label(&format_updates_summary(shown, total, filter));
+            updates_count_label.set_label(&format_updates_summary(
+                shown,
+                scope_total,
+                total,
+                effective_main_only,
+                filter,
+            ));
             if empty {
-                updates_status.set_title("No Matching Updates");
-                updates_status.set_description(Some(
-                    "Try clearing the filter to view all available updates.",
-                ));
+                if effective_main_only && scope_total == 0 && filter.is_empty() {
+                    updates_status.set_title("Only Dependency Updates Available");
+                    updates_status.set_description(Some(
+                        "Disable Main packages to inspect sub-package and library updates, or click Update All.",
+                    ));
+                } else if effective_main_only && !filter.is_empty() {
+                    updates_status.set_title("No Matching Main Updates");
+                    updates_status.set_description(Some(
+                        "Try clearing the filter or disabling Main packages to search all updates.",
+                    ));
+                } else {
+                    updates_status.set_title("No Matching Updates");
+                    updates_status.set_description(Some(
+                        "Try clearing the filter to view all available updates.",
+                    ));
+                }
             }
             updates_store.splice(0, updates_store.n_items(), &entries);
         })
@@ -1212,13 +1288,75 @@ pub fn build_window(
         });
     }
 
+    // Main packages toggle on Updates (filters in-memory without re-querying D-Bus)
+    {
+        let state = state.clone();
+        let sync_updates = sync_updates_view.clone();
+        updates_main_only_switch.connect_active_notify(move |sw| {
+            state.borrow_mut().updates_main_only = sw.is_active();
+            sync_updates();
+        });
+    }
+
     // Queue mode controls
+    let queue_visible_for_store: Rc<dyn Fn(&gtk::gio::ListStore)> = {
+        let state = state.clone();
+        let queue_toggle = queue_toggle.clone();
+        let sync_banner = sync_queue_banner.clone();
+        let refresh_lists = refresh_visible_lists.clone();
+        let toast_overlay = toast_overlay.clone();
+        Rc::new(move |store: &gtk::gio::ListStore| {
+            if !state.borrow().actions_enabled() {
+                show_toast(&toast_overlay, "Please wait for the current operation to finish");
+                return;
+            }
+            let items: Vec<(String, String, QueueAction)> = (0..store.n_items())
+                .filter_map(|idx| {
+                    store
+                        .item(idx)
+                        .and_downcast::<PackageRowObject>()
+                        .and_then(|obj| obj.pkg_and_action())
+                        .map(|(pkg, action)| (pkg.name, pkg.arch, action))
+                })
+                .collect();
+            if items.is_empty() {
+                return;
+            }
+            if !state.borrow().queue_mode {
+                queue_toggle.set_active(true);
+            }
+            let (added, count) = state.borrow_mut().queue.toggle_batch(&items);
+            if count > 0 {
+                let msg = if added {
+                    format!("Queued {} visible", pluralize(count, "package", "packages"))
+                } else {
+                    format!(
+                        "Removed {} visible from queue",
+                        pluralize(count, "package", "packages")
+                    )
+                };
+                show_toast(&toast_overlay, &msg);
+            }
+            sync_banner();
+            refresh_lists();
+        })
+    };
+    {
+        let queue_visible = queue_visible_for_store.clone();
+        let updates_store = updates_store.clone();
+        queue_visible_btn.connect_clicked(move |_| {
+            queue_visible(&updates_store);
+        });
+    }
     {
         let state = state.clone();
         let sync_banner = sync_queue_banner.clone();
         let refresh_lists = refresh_visible_lists.clone();
+        let queue_visible_btn = queue_visible_btn.clone();
+        let updates_store = updates_store.clone();
         queue_toggle.connect_toggled(move |btn| {
             state.borrow_mut().queue_mode = btn.is_active();
+            queue_visible_btn.set_visible(btn.is_active() && updates_store.n_items() > 0);
             sync_banner();
             refresh_lists();
         });
@@ -1314,8 +1452,14 @@ pub fn build_window(
         });
     }
 
-    // Keyboard shortcuts: Ctrl+F focuses search/filter. F5/Ctrl+R (refresh), Ctrl+, (preferences)
-    // and Ctrl+Q (quit) are registered as action accelerators so the menu displays them.
+    connect_entry_to_list(&search_entry, &search_list_view);
+    connect_entry_to_list(&updates_filter_entry, &updates_list_view);
+    connect_entry_to_list(&installed_filter_entry, &installed_list_view);
+
+    // Keyboard shortcuts: Ctrl+F focuses search/filter, Ctrl+Shift+Q toggles Queue Mode,
+    // Ctrl+Shift+A queues/unqueues all visible rows, Ctrl+Enter applies queue, Alt+1..4 switches
+    // tabs, and Escape pops back from detail view. F5/Ctrl+R (refresh), Ctrl+, (preferences) and
+    // Ctrl+Q (quit) are registered as action accelerators so the menu displays them.
     app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
     app.set_accels_for_action("win.preferences", &["<Control>comma"]);
     app.set_accels_for_action("app.quit", &["<Control>q"]);
@@ -1334,6 +1478,7 @@ pub fn build_window(
     if let Some(trigger) = gtk::ShortcutTrigger::parse_string("<Control>f") {
         let stack_ref = stack.clone();
         let search_ref = search_entry.clone();
+        let updates_bar_ref = updates_filter_bar.clone();
         let updates_ref = updates_filter_entry.clone();
         let installed_ref = installed_filter_entry.clone();
         let nav_ref = nav_view.clone();
@@ -1353,7 +1498,7 @@ pub fn build_window(
                     Some("installed") => {
                         installed_ref.grab_focus();
                     }
-                    Some("updates") if updates_ref.is_visible() => {
+                    Some("updates") if updates_bar_ref.is_visible() => {
                         updates_ref.grab_focus();
                     }
                     _ => {
@@ -1362,6 +1507,118 @@ pub fn build_window(
                     }
                 }
                 gtk::glib::Propagation::Stop
+            })),
+        ));
+    }
+    if let Some(trigger) = gtk::ShortcutTrigger::parse_string("<Control><Shift>q") {
+        let q_btn = queue_toggle.clone();
+        shortcuts.add_shortcut(gtk::Shortcut::new(
+            Some(trigger),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                q_btn.set_active(!q_btn.is_active());
+                gtk::glib::Propagation::Stop
+            })),
+        ));
+    }
+    if let Some(trigger) = gtk::ShortcutTrigger::parse_string("<Control><Shift>a") {
+        let stack_ref = stack.clone();
+        let search_store = search_store.clone();
+        let updates_store = updates_store.clone();
+        let installed_store = installed_store.clone();
+        let queue_visible = queue_visible_for_store.clone();
+        let nav_ref = nav_view.clone();
+        shortcuts.add_shortcut(gtk::Shortcut::new(
+            Some(trigger),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if nav_ref
+                    .visible_page()
+                    .and_then(|p| p.tag())
+                    .as_deref()
+                    == Some("detail")
+                {
+                    return gtk::glib::Propagation::Proceed;
+                }
+                match stack_ref.visible_child_name().as_deref() {
+                    Some("search") => {
+                        queue_visible(&search_store);
+                        gtk::glib::Propagation::Stop
+                    }
+                    Some("updates") => {
+                        queue_visible(&updates_store);
+                        gtk::glib::Propagation::Stop
+                    }
+                    Some("installed") => {
+                        queue_visible(&installed_store);
+                        gtk::glib::Propagation::Stop
+                    }
+                    _ => gtk::glib::Propagation::Proceed,
+                }
+            })),
+        ));
+    }
+    if let Some(trigger) = gtk::ShortcutTrigger::parse_string("<Control>Return") {
+        let state = state.clone();
+        let apply_btn = queue_apply_btn.clone();
+        shortcuts.add_shortcut(gtk::Shortcut::new(
+            Some(trigger),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                let can_apply = {
+                    let st = state.borrow();
+                    st.queue_mode && !st.queue.is_empty() && st.actions_enabled()
+                };
+                if can_apply {
+                    apply_btn.emit_clicked();
+                    gtk::glib::Propagation::Stop
+                } else {
+                    gtk::glib::Propagation::Proceed
+                }
+            })),
+        ));
+    }
+    for (accel, page_name) in [
+        ("<Alt>1", "search"),
+        ("<Alt>2", "updates"),
+        ("<Alt>3", "installed"),
+        ("<Alt>4", "repos"),
+    ] {
+        if let Some(trigger) = gtk::ShortcutTrigger::parse_string(accel) {
+            let stack_ref = stack.clone();
+            let nav_ref = nav_view.clone();
+            let root_ref = root_nav_page.clone();
+            shortcuts.add_shortcut(gtk::Shortcut::new(
+                Some(trigger),
+                Some(gtk::CallbackAction::new(move |_, _| {
+                    if nav_ref
+                        .visible_page()
+                        .and_then(|p| p.tag())
+                        .as_deref()
+                        == Some("detail")
+                    {
+                        nav_ref.pop_to_page(&root_ref);
+                    }
+                    stack_ref.set_visible_child_name(page_name);
+                    gtk::glib::Propagation::Stop
+                })),
+            ));
+        }
+    }
+    if let Some(trigger) = gtk::ShortcutTrigger::parse_string("Escape") {
+        let nav_ref = nav_view.clone();
+        let root_ref = root_nav_page.clone();
+        shortcuts.add_shortcut(gtk::Shortcut::new(
+            Some(trigger),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if nav_ref
+                    .visible_page()
+                    .and_then(|p| p.tag())
+                    .as_deref()
+                    == Some("detail")
+                {
+                    nav_ref.pop_to_page(&root_ref);
+                    gtk::glib::Propagation::Stop
+                } else {
+                    gtk::glib::Propagation::Proceed
+                }
             })),
         ));
     }
@@ -1529,15 +1786,25 @@ pub fn build_window(
                             st.installed = installed;
                         }
                         sync_installed();
-                        {
+                        let resync_updates = {
                             let st = state.borrow();
                             if st.updates_loaded {
-                                sync_updates_installed_versions(
-                                    &updates_store,
-                                    &st.updates,
-                                    &st.installed,
-                                );
+                                if st.updates_main_only {
+                                    true
+                                } else {
+                                    sync_updates_installed_versions(
+                                        &updates_store,
+                                        &st.updates,
+                                        &st.installed,
+                                    );
+                                    false
+                                }
+                            } else {
+                                false
                             }
+                        };
+                        if resync_updates {
+                            sync_updates();
                         }
                         sync_detail();
                     }
@@ -1754,15 +2021,24 @@ pub fn build_window(
     window.present();
 }
 
+struct PreferencesControls<'a> {
+    user_only_switch: &'a gtk::Switch,
+    updates_main_only_switch: &'a gtk::Switch,
+    all_rpms_switch: &'a gtk::Switch,
+    queue_toggle: &'a gtk::ToggleButton,
+}
+
 fn show_preferences_dialog(
     parent: &adw::ApplicationWindow,
     state: &Rc<RefCell<UiState>>,
-    user_only_switch: &gtk::Switch,
-    all_rpms_switch: &gtk::Switch,
-    queue_toggle: &gtk::ToggleButton,
+    controls: &PreferencesControls<'_>,
     send_cmd: &(impl Fn(AppCommand) + Clone + 'static),
     toast_overlay: &adw::ToastOverlay,
 ) {
+    let user_only_switch = controls.user_only_switch;
+    let updates_main_only_switch = controls.updates_main_only_switch;
+    let all_rpms_switch = controls.all_rpms_switch;
+    let queue_toggle = controls.queue_toggle;
     // The timer on disk is the source of truth (the user may have removed it manually).
     {
         let mut st = state.borrow_mut();
@@ -1778,12 +2054,18 @@ fn show_preferences_dialog(
         .subtitle("Hide automatically pulled dependencies in Installed")
         .active(settings.user_installed_only)
         .build();
+    let updates_main_row = adw::SwitchRow::builder()
+        .title("Main Packages Only in Updates")
+        .subtitle("Hide auto-pulled sub-packages in Updates — updating the main package updates them too")
+        .active(settings.updates_main_only)
+        .build();
     let all_rpms_row = adw::SwitchRow::builder()
         .title("Show All RPMs in Search")
         .subtitle("Include -devel, libraries, and debug packages by default")
         .active(settings.include_low_level_search)
         .build();
     views_group.add(&user_row);
+    views_group.add(&updates_main_row);
     views_group.add(&all_rpms_row);
 
     let tx_group = adw::PreferencesGroup::builder()
@@ -1866,6 +2148,19 @@ fn show_preferences_dialog(
             {
                 let mut s = st.borrow_mut();
                 s.settings.user_installed_only = active;
+                s.settings.save();
+            }
+            sw.set_active(active);
+        });
+    }
+    {
+        let st = state.clone();
+        let sw = updates_main_only_switch.clone();
+        updates_main_row.connect_active_notify(move |row| {
+            let active = row.is_active();
+            {
+                let mut s = st.borrow_mut();
+                s.settings.updates_main_only = active;
                 s.settings.save();
             }
             sw.set_active(active);
@@ -2143,6 +2438,7 @@ fn populate_repos_list(
             if !st_sw.borrow().actions_enabled() {
                 return;
             }
+            sw.set_sensitive(false);
             send(AppCommand::ToggleRepo {
                 repo_id: repo_id.clone(),
                 enable: sw.is_active(),
@@ -2288,11 +2584,52 @@ fn sync_updates_installed_versions(
     }
 }
 
-fn format_updates_summary(shown: usize, total: usize, filter: &str) -> String {
+fn connect_entry_to_list(entry: &gtk::SearchEntry, list_view: &gtk::ListView) {
+    let lv_act = list_view.clone();
+    entry.connect_activate(move |_| {
+        focus_package_list_view(&lv_act);
+    });
+    let key_ctrl = gtk::EventControllerKey::new();
+    let lv_key = list_view.clone();
+    key_ctrl.connect_key_pressed(move |_, key, _, state| {
+        if key == gtk::gdk::Key::Down && state.is_empty() {
+            focus_package_list_view(&lv_key);
+            gtk::glib::Propagation::Stop
+        } else {
+            gtk::glib::Propagation::Proceed
+        }
+    });
+    entry.add_controller(key_ctrl);
+}
+
+fn collect_primary_installed_keys(installed: &[Package]) -> HashSet<(&str, &str)> {
+    installed
+        .iter()
+        .filter(|p| p.is_primary_installed())
+        .map(|p| (p.name.as_str(), p.arch.as_str()))
+        .collect()
+}
+
+fn format_updates_summary(
+    shown: usize,
+    scope_total: usize,
+    total: usize,
+    main_only: bool,
+    filter: &str,
+) -> String {
     if !filter.trim().is_empty() {
+        if main_only {
+            format!("{shown} of {scope_total} main updates ({total} total)")
+        } else {
+            format!(
+                "{shown} of {}",
+                pluralize(total, "available update", "available updates")
+            )
+        }
+    } else if main_only {
         format!(
-            "{shown} of {}",
-            pluralize(total, "available update", "available updates")
+            "{shown} main ({})",
+            pluralize(total, "total update", "total updates")
         )
     } else {
         pluralize(total, "available update", "available updates")
@@ -2392,15 +2729,33 @@ mod tests {
 
     #[test]
     fn updates_summary_formats_all_and_filtered_counts() {
-        assert_eq!(format_updates_summary(1, 1, ""), "1 available update");
-        assert_eq!(format_updates_summary(15, 15, ""), "15 available updates");
         assert_eq!(
-            format_updates_summary(3, 15, "kernel"),
+            format_updates_summary(1, 1, 1, false, ""),
+            "1 available update"
+        );
+        assert_eq!(
+            format_updates_summary(15, 15, 15, false, ""),
+            "15 available updates"
+        );
+        assert_eq!(
+            format_updates_summary(3, 15, 15, false, "kernel"),
             "3 of 15 available updates"
         );
         assert_eq!(
-            format_updates_summary(0, 1, "zzz"),
+            format_updates_summary(0, 1, 1, false, "zzz"),
             "0 of 1 available update"
+        );
+        assert_eq!(
+            format_updates_summary(4, 4, 28, true, ""),
+            "4 main (28 total updates)"
+        );
+        assert_eq!(
+            format_updates_summary(2, 4, 28, true, "wine"),
+            "2 of 4 main updates (28 total)"
+        );
+        assert_eq!(
+            format_updates_summary(0, 0, 1, true, ""),
+            "0 main (1 total update)"
         );
     }
 }

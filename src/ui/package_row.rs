@@ -259,6 +259,7 @@ pub fn create_package_list_view(
         RefCell<HashMap<gtk::ListItem, (PackageRowObject, gtk::glib::SignalHandlerId)>>,
     > = Rc::new(RefCell::new(HashMap::new()));
 
+    let on_action_setup = on_action.clone();
     factory.connect_setup(move |_, obj| {
         let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
             return;
@@ -313,7 +314,7 @@ pub fn create_package_list_view(
             .build();
 
         let item_weak = list_item.downgrade();
-        let on_act = on_action.clone();
+        let on_act = on_action_setup.clone();
         action_btn.connect_clicked(move |_| {
             if let Some(li) = item_weak.upgrade()
                 && let Some(item_obj) = li.item()
@@ -402,6 +403,112 @@ pub fn create_package_list_view(
         .show_separators(true)
         .build();
 
+    let key_controller = gtk::EventControllerKey::new();
+    key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let store_ref = store.clone();
+        let bindings_ref = bindings.clone();
+        let lv_weak = list_view.downgrade();
+        let on_act = on_action.clone();
+        key_controller.connect_key_pressed(move |_, key, _, state| {
+            if state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                || state.contains(gtk::gdk::ModifierType::ALT_MASK)
+            {
+                return gtk::glib::Propagation::Proceed;
+            }
+            let n_items = store_ref.n_items();
+            if n_items == 0 {
+                return gtk::glib::Propagation::Proceed;
+            }
+            let Some(lv) = lv_weak.upgrade() else {
+                return gtk::glib::Propagation::Proceed;
+            };
+            let focused_pos = bindings_ref.borrow().keys().find_map(|list_item| {
+                let row_widget = list_item.child().and_then(|c| c.parent())?;
+                if row_widget.is_focus() || row_widget.focus_child().is_some() {
+                    let pos = list_item.position();
+                    (pos != gtk::INVALID_LIST_POSITION).then_some(pos)
+                } else {
+                    None
+                }
+            });
+            let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+
+            let focus_row = |pos: u32| {
+                lv.scroll_to(pos, gtk::ListScrollFlags::FOCUS, None);
+            };
+            let trigger_pos = |pos: u32| {
+                if let Some(row_obj) = store_ref.item(pos).and_downcast::<PackageRowObject>()
+                    && let Some((pkg, action)) = row_obj.pkg_and_action()
+                {
+                    on_act(pkg, action);
+                }
+            };
+
+            match key {
+                gtk::gdk::Key::space | gtk::gdk::Key::x | gtk::gdk::Key::X if !shift => {
+                    if key == gtk::gdk::Key::space
+                        && lv
+                            .root()
+                            .and_then(|r| r.focus())
+                            .is_some_and(|w| w.is::<gtk::Button>())
+                    {
+                        return gtk::glib::Propagation::Proceed;
+                    }
+                    let pos = focused_pos.unwrap_or_else(|| {
+                        focus_row(0);
+                        0
+                    });
+                    trigger_pos(pos);
+                    gtk::glib::Propagation::Stop
+                }
+                gtk::gdk::Key::Down if shift => {
+                    match focused_pos {
+                        None => {
+                            focus_row(0);
+                            trigger_pos(0);
+                        }
+                        Some(cur) => {
+                            trigger_pos(cur);
+                            if cur + 1 < n_items {
+                                focus_row(cur + 1);
+                            }
+                        }
+                    }
+                    gtk::glib::Propagation::Stop
+                }
+                gtk::gdk::Key::Up if shift => {
+                    match focused_pos {
+                        None => {
+                            let last = n_items - 1;
+                            focus_row(last);
+                            trigger_pos(last);
+                        }
+                        Some(cur) => {
+                            trigger_pos(cur);
+                            if cur > 0 {
+                                focus_row(cur - 1);
+                            }
+                        }
+                    }
+                    gtk::glib::Propagation::Stop
+                }
+                gtk::gdk::Key::j if !shift => {
+                    let next = focused_pos.map_or(0, |cur| (cur + 1).min(n_items - 1));
+                    focus_row(next);
+                    gtk::glib::Propagation::Stop
+                }
+                gtk::gdk::Key::k if !shift => {
+                    let prev = focused_pos.map_or(0, |cur| cur.saturating_sub(1));
+                    focus_row(prev);
+                    gtk::glib::Propagation::Stop
+                }
+                _ => gtk::glib::Propagation::Proceed,
+            }
+        });
+    }
+    list_view.add_controller(key_controller);
+
     list_view.connect_activate(move |lv, pos| {
         if let Some(model) = lv.model()
             && let Some(item_obj) = model.item(pos)
@@ -413,6 +520,13 @@ pub fn create_package_list_view(
     });
 
     list_view
+}
+
+pub fn focus_package_list_view(list_view: &gtk::ListView) {
+    if list_view.model().is_some_and(|m| m.n_items() > 0) {
+        list_view.grab_focus();
+        list_view.scroll_to(0, gtk::ListScrollFlags::FOCUS, None);
+    }
 }
 
 #[cfg(test)]

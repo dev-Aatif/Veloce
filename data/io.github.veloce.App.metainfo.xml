@@ -70,6 +70,17 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.1.7" date="2026-12-25">
+      <description>
+        <p>Main-packages default for Updates, keyboard-first queue selection, and download progress polish.</p>
+        <ul>
+          <li>Show main packages only by default in Updates (updating them pulls in related sub-packages automatically), with a quick toggle and Preferences setting.</li>
+          <li>Add keyboard navigation and fast batch queuing across package lists (j/k, Space/x, Shift+Up/Down, Ctrl+Shift+Q, Ctrl+Shift+A, Ctrl+Enter, Alt+1..4, Escape) plus a Queue Visible button.</li>
+          <li>Throttle DNF5 download progress updates with live transfer speed display to reduce UI relayout churn.</li>
+          <li>Guard repository switches while toggling to prevent overlapping D-Bus session resets.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.6" date="2026-12-19">
       <description>
         <p>Streamline the Updates tab workflow and expand unit test coverage.</p>

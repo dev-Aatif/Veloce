@@ -41,6 +41,7 @@ impl NotifyInterval {
 #[serde(default)]
 pub struct AppSettings {
     pub user_installed_only: bool,
+    pub updates_main_only: bool,
     pub include_low_level_search: bool,
     pub queue_mode: bool,
     pub default_allow_erasing: bool,
@@ -52,6 +53,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             user_installed_only: true,
+            updates_main_only: true,
             include_low_level_search: false,
             queue_mode: false,
             default_allow_erasing: false,
@@ -357,6 +359,17 @@ impl Package {
     pub fn is_user_installed(&self) -> bool {
         self.is_installed && self.reason.eq_ignore_ascii_case("user")
     }
+
+    /// True if this installed package is a primary/top-level package (explicitly installed by the
+    /// user, via an external RPM, or as a Fedora comps group member) rather than an auto-pulled
+    /// dependency or weak dependency.
+    pub fn is_primary_installed(&self) -> bool {
+        self.is_installed
+            && matches!(
+                self.reason.to_ascii_lowercase().as_str(),
+                "user" | "group" | "external-user" | "external user"
+            )
+    }
 }
 
 /// Formats an architecture-qualified DNF5 package specification when `arch` is present.
@@ -473,6 +486,34 @@ impl PendingQueue {
         } else {
             self.items.insert(key, action);
             true
+        }
+    }
+
+    /// Queues all items not yet queued with their target action, or unqueues all of them if every
+    /// item is already queued with that action. Returns `(added, changed_count)`.
+    pub fn toggle_batch(&mut self, items: &[(String, String, QueueAction)]) -> (bool, usize) {
+        if items.is_empty() {
+            return (false, 0);
+        }
+        let all_queued = items
+            .iter()
+            .all(|(name, arch, action)| self.get(name, arch) == Some(*action));
+        let mut changed = 0usize;
+        if all_queued {
+            for (name, arch, _) in items {
+                if self.remove(name, arch) {
+                    changed += 1;
+                }
+            }
+            (false, changed)
+        } else {
+            for (name, arch, action) in items {
+                if self.get(name, arch) != Some(*action) {
+                    self.items.insert((name.clone(), arch.clone()), *action);
+                    changed += 1;
+                }
+            }
+            (true, changed)
         }
     }
 
@@ -1173,6 +1214,7 @@ mod tests {
 
         let custom = AppSettings {
             user_installed_only: false,
+            updates_main_only: false,
             include_low_level_search: true,
             queue_mode: true,
             default_allow_erasing: true,
@@ -1357,6 +1399,7 @@ mod tests {
     fn old_settings_without_notify_field_load_with_notifications_off() {
         let parsed: AppSettings = serde_json::from_str(r#"{"queue_mode":true}"#).unwrap();
         assert!(parsed.queue_mode);
+        assert!(parsed.updates_main_only);
         assert_eq!(parsed.update_notify_interval, NotifyInterval::Off);
         let weekly: AppSettings =
             serde_json::from_str(r#"{"update_notify_interval":"weekly"}"#).unwrap();
@@ -1365,5 +1408,50 @@ mod tests {
             assert_eq!(NotifyInterval::from_index(interval.index()), interval);
         }
         assert_eq!(NotifyInterval::from_index(99), NotifyInterval::Off);
+    }
+
+    #[test]
+    fn primary_installed_distinguishes_main_packages_from_dependencies() {
+        let mut pkg = sample_pkg("wine", "Windows compatibility layer");
+        pkg.is_installed = true;
+
+        for reason in ["user", "User", "group", "external-user", "external user"] {
+            pkg.reason = reason.into();
+            assert!(
+                pkg.is_primary_installed(),
+                "expected reason '{reason}' to be primary"
+            );
+        }
+
+        for reason in ["dependency", "weak-dependency", ""] {
+            pkg.reason = reason.into();
+            assert!(
+                !pkg.is_primary_installed(),
+                "expected reason '{reason}' not to be primary"
+            );
+        }
+
+        pkg.is_installed = false;
+        pkg.reason = "user".into();
+        assert!(!pkg.is_primary_installed());
+    }
+
+    #[test]
+    fn queue_toggle_batch_queues_missing_then_unqueues_all() {
+        let mut q = PendingQueue::default();
+        assert_eq!(q.toggle_batch(&[]), (false, 0));
+
+        let items = vec![
+            ("wine".into(), "x86_64".into(), QueueAction::Upgrade),
+            ("firefox".into(), "x86_64".into(), QueueAction::Upgrade),
+            ("kernel".into(), "x86_64".into(), QueueAction::Upgrade),
+        ];
+
+        assert!(q.toggle("wine", "x86_64", QueueAction::Upgrade));
+        assert_eq!(q.toggle_batch(&items), (true, 2));
+        assert_eq!(q.len(), 3);
+
+        assert_eq!(q.toggle_batch(&items), (false, 3));
+        assert!(q.is_empty());
     }
 }

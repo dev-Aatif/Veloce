@@ -727,6 +727,7 @@ pub enum AppEvent {
     TransactionFinished {
         rpm_applied: bool,
         message: String,
+        error_details: Option<String>,
     },
     Toast(String),
     Error(String),
@@ -815,22 +816,65 @@ pub fn should_include_in_search(pkg: &Package, query: &str, include_low_level: b
     pkg.name.eq_ignore_ascii_case(trimmed) || is_explicit_technical_query(trimmed)
 }
 
+/// Returns `true` only for well-formed `http://` or `https://` URLs with no whitespace or control characters.
+pub fn is_safe_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_ascii_control())
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    (lower.starts_with("http://") && trimmed.len() > 7)
+        || (lower.starts_with("https://") && trimmed.len() > 8)
+}
+
+/// Splits a search query into non-empty lowercase tokens.
+pub fn search_tokens(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(|s| s.to_ascii_lowercase())
+        .collect()
+}
+
+/// Returns `true` when every token in `query` appears in either `pkg.name` or `pkg.summary`.
+pub fn matches_search_query(pkg: &Package, query: &str) -> bool {
+    let tokens = search_tokens(query);
+    if tokens.is_empty() {
+        return false;
+    }
+    tokens
+        .iter()
+        .all(|t| contains_ascii_icase(&pkg.name, t) || contains_ascii_icase(&pkg.summary, t))
+}
+
 /// Ranks a package against a search query so real applications/CLI tools appear before libraries.
 /// Lower score = higher priority in results.
 pub fn search_rank(pkg: &Package, query: &str) -> (u8, u8, String) {
     let q = query.trim().to_ascii_lowercase();
+    let tokens = search_tokens(&q);
     let name = pkg.name.to_ascii_lowercase();
 
     let match_tier = if name == q {
         0
     } else if name.starts_with(&q) {
         1
-    } else if name.contains(&q) {
+    } else if name.contains(&q)
+        || (tokens.len() > 1 && tokens.iter().all(|t| name.contains(t.as_str())))
+    {
         2
     } else if contains_ascii_icase(&pkg.summary, &q) {
         3
-    } else {
+    } else if tokens.len() > 1
+        && tokens
+            .iter()
+            .all(|t| name.contains(t.as_str()) || contains_ascii_icase(&pkg.summary, t))
+    {
         4
+    } else {
+        5
     };
 
     // Only penalize low-level RPMs if the user didn't explicitly ask for a technical prefix/suffix.
@@ -1453,5 +1497,48 @@ mod tests {
 
         assert_eq!(q.toggle_batch(&items), (false, 3));
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn is_safe_http_url_allows_only_http_and_https() {
+        assert!(is_safe_http_url("http://example.org"));
+        assert!(is_safe_http_url("HTTPS://FedoraProject.org/path"));
+        assert!(is_safe_http_url("  https://github.com/dev-Aatif/Veloce  "));
+
+        assert!(!is_safe_http_url(""));
+        assert!(!is_safe_http_url("   "));
+        assert!(!is_safe_http_url("https://"));
+        assert!(!is_safe_http_url("http://"));
+        assert!(!is_safe_http_url("file:///etc/passwd"));
+        assert!(!is_safe_http_url("javascript:alert(1)"));
+        assert!(!is_safe_http_url("ftp://example.org/pub"));
+        assert!(!is_safe_http_url("mailto:user@example.org"));
+        assert!(!is_safe_http_url("https://example.org/foo bar"));
+        assert!(!is_safe_http_url("https://example.org/\nfoo"));
+    }
+
+    #[test]
+    fn matches_and_ranks_summary_and_multi_word_search_queries() {
+        let firefox = sample_pkg("firefox", "Fast, Private & Safe Web Browser");
+        let gnome_term = sample_pkg("gnome-terminal", "Terminal emulator for GNOME");
+        let ptyxis = sample_pkg("ptyxis", "Container oriented terminal for GNOME");
+        let unrelated = sample_pkg("curl", "Command line tool for transferring data");
+
+        assert!(matches_search_query(&firefox, "web browser"));
+        assert!(matches_search_query(&firefox, "firefox browser"));
+        assert!(matches_search_query(&gnome_term, "gnome terminal"));
+        assert!(matches_search_query(&ptyxis, "gnome terminal"));
+        assert!(!matches_search_query(&unrelated, "web browser"));
+        assert!(!matches_search_query(&firefox, "   "));
+
+        let firefox_rank = search_rank(&firefox, "firefox");
+        let summary_rank = search_rank(&firefox, "web browser");
+        let split_name_rank = search_rank(&gnome_term, "gnome terminal");
+        let split_summary_rank = search_rank(&ptyxis, "gnome terminal");
+
+        assert_eq!(firefox_rank.1, 0);
+        assert_eq!(summary_rank.1, 3);
+        assert_eq!(split_name_rank.1, 2);
+        assert!(split_name_rank < split_summary_rank);
     }
 }

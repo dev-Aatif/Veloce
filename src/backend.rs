@@ -3,7 +3,8 @@ use crate::dbus::{
 };
 use crate::model::{
     AppCommand, AppEvent, Package, RepoInfo, SEARCH_RESULT_LIMIT, TransactionItemPreview,
-    TransactionPreview, format_bytes, is_valid_copr_slug, search_rank, should_include_in_search,
+    TransactionPreview, format_bytes, is_valid_copr_slug, matches_search_query, search_rank,
+    search_tokens, should_include_in_search,
 };
 use anyhow::{Context, Result, anyhow};
 use async_channel::{Receiver, Sender};
@@ -58,8 +59,8 @@ macro_rules! retry_on_session_err {
         match $op.await {
             Ok(val) => Ok(val),
             Err(err) if is_session_error(&err) => {
-                warn!(?err, "dnf5daemon session lost; resetting session and retrying");
-                $self.reset_session().await?;
+                warn!(?err, "dnf5daemon session lost; recovering connection and retrying");
+                $self.recover_session().await?;
                 $op.await
             }
             Err(err) => Err(err),
@@ -109,7 +110,9 @@ pub fn spawn_backend(cmd_rx: Receiver<AppCommand>, evt_tx: Sender<AppEvent>) {
                             || msg.contains("failed to connect to system D-Bus")
                         {
                             deferred.clear();
+                            worker.conn = None;
                             worker.session_path = None;
+                            worker.search_catalog = None;
                             let _ = evt_tx.send(AppEvent::BackendDisconnected(msg)).await;
                         } else {
                             let _ = evt_tx.send(AppEvent::Error(msg)).await;
@@ -129,6 +132,7 @@ struct BackendWorker {
     conn: Option<Connection>,
     session_path: Option<OwnedObjectPath>,
     evt_tx: Sender<AppEvent>,
+    search_catalog: Option<Vec<Package>>,
 }
 
 impl BackendWorker {
@@ -137,6 +141,7 @@ impl BackendWorker {
             conn: None,
             session_path: None,
             evt_tx,
+            search_catalog: None,
         }
     }
 
@@ -179,6 +184,15 @@ impl BackendWorker {
         Ok(())
     }
 
+    async fn recover_session(&mut self) -> Result<()> {
+        self.close_session().await;
+        self.conn = None;
+        self.session_path = None;
+        self.search_catalog = None;
+        let _ = self.ensure_session().await?;
+        Ok(())
+    }
+
     async fn close_session(&mut self) {
         if let (Some(conn), Some(path)) = (self.conn.as_ref(), self.session_path.take())
             && let Ok(mgr) = SessionManagerProxy::new(conn).await
@@ -198,6 +212,7 @@ impl BackendWorker {
                 self.close_session().await;
                 self.conn = None;
                 self.session_path = None;
+                self.search_catalog = None;
                 match self.ensure_session().await {
                     Ok(_) => {
                         let _ = self.evt_tx.send(AppEvent::BackendReady).await;
@@ -297,6 +312,7 @@ impl BackendWorker {
                     }
                     return Err(err);
                 }
+                self.search_catalog = None;
                 let repos = retry_on_session_err!(self, self.list_repos())?;
                 let _ = self.evt_tx.send(AppEvent::ReposLoaded(repos)).await;
                 let state = if enable { "Enabled" } else { "Disabled" };
@@ -311,6 +327,7 @@ impl BackendWorker {
                     .send(AppEvent::BusyStatus(Some(format!("Enabling COPR {slug}…"))))
                     .await;
                 self.run_copr_command("enable", &slug).await?;
+                self.search_catalog = None;
                 self.reset_session().await?;
                 let repos = retry_on_session_err!(self, self.list_repos())?;
                 let _ = self.evt_tx.send(AppEvent::ReposLoaded(repos)).await;
@@ -329,6 +346,7 @@ impl BackendWorker {
                     .send(AppEvent::BusyStatus(Some(format!("Removing COPR {slug}…"))))
                     .await;
                 self.run_copr_command("remove", &slug).await?;
+                self.search_catalog = None;
                 self.reset_session().await?;
                 let repos = retry_on_session_err!(self, self.list_repos())?;
                 let _ = self.evt_tx.send(AppEvent::ReposLoaded(repos)).await;
@@ -389,6 +407,7 @@ impl BackendWorker {
                     .send(AppEvent::BusyStatus(Some("Refreshing metadata…".into())))
                     .await;
                 retry_on_session_err!(self, self.expire_metadata_cache())?;
+                self.search_catalog = None;
                 self.reset_session().await?;
                 let _ = self
                     .evt_tx
@@ -516,32 +535,44 @@ impl BackendWorker {
             return Ok(Vec::new());
         }
 
-        let glob = format!("*{trimmed}*");
-        let with_binaries = trimmed.starts_with('/');
-        let mut pkgs = self
-            .query_packages_fd("all", &[&glob], SUMMARY_ATTRS, Some(1), with_binaries)
-            .await?;
+        if trimmed.starts_with('/') {
+            let glob = format!("*{trimmed}*");
+            let pkgs = self
+                .query_packages_fd("all", &[&glob], SUMMARY_ATTRS, Some(1), true)
+                .await?;
+            let mut results: Vec<Package> = deduplicate_packages(pkgs)
+                .into_iter()
+                .filter(|p| should_include_in_search(p, trimmed, include_low_level))
+                .collect();
+            results.sort_by_key(|p| search_rank(p, trimmed));
+            results.truncate(SEARCH_RESULT_LIMIT);
+            return Ok(results);
+        }
 
-        // Deduplicate by (name, arch), preferring installed entries when both exist.
-        let mut by_key: HashMap<(String, String), Package> = HashMap::new();
-        for pkg in pkgs.drain(..) {
-            let key = (pkg.name.clone(), pkg.arch.clone());
-            match by_key.get(&key) {
-                Some(existing) if existing.is_installed && !pkg.is_installed => {}
-                _ => {
-                    by_key.insert(key, pkg);
+        if self.search_catalog.is_none() {
+            match self
+                .query_packages_fd("all", &[], SUMMARY_ATTRS, Some(1), false)
+                .await
+            {
+                Ok(pkgs) => {
+                    self.search_catalog = Some(deduplicate_packages(pkgs));
+                }
+                Err(err) if is_session_error(&err) => return Err(err),
+                Err(err) => {
+                    warn!(?err, "catalog refresh failed; falling back to glob search");
+                    let tokens = search_tokens(trimmed);
+                    let glob = format!("*{}*", tokens.join("*"));
+                    let pkgs = self
+                        .query_packages_fd("all", &[&glob], SUMMARY_ATTRS, Some(1), false)
+                        .await?;
+                    let deduped = deduplicate_packages(pkgs);
+                    return Ok(filter_and_rank_search(&deduped, trimmed, include_low_level));
                 }
             }
         }
 
-        let mut results: Vec<Package> = by_key
-            .into_values()
-            .filter(|p| should_include_in_search(p, trimmed, include_low_level))
-            .collect();
-
-        results.sort_by_key(|p| search_rank(p, trimmed));
-        results.truncate(SEARCH_RESULT_LIMIT);
-        Ok(results)
+        let catalog = self.search_catalog.as_deref().unwrap_or(&[]);
+        Ok(filter_and_rank_search(catalog, trimmed, include_low_level))
     }
 
     async fn query_matching_packages(
@@ -820,19 +851,16 @@ impl BackendWorker {
                         };
                         dl_names.insert(args.download_id.clone(), desc.clone());
                         dl_sizes.insert(args.download_id, (0, args.total_to_download.max(0)));
-                        dl_started.get_or_insert_with(Instant::now);
+                        let started = *dl_started.get_or_insert_with(Instant::now);
                         last_dl_emit = Some(Instant::now());
-                        let sum_tot: i64 = dl_sizes
-                            .values()
-                            .fold(0, |acc, (_, b)| acc.saturating_add(*b));
-                        let status = if sum_tot > 0 {
-                            format!(
-                                "Downloading {desc} · 0 B / {}",
-                                format_bytes(sum_tot as u64)
-                            )
+                        let (sum_dl, sum_tot) = sum_download_sizes(&dl_sizes);
+                        let elapsed_secs = started.elapsed().as_secs_f64();
+                        let speed_bps = if sum_dl > 0 && elapsed_secs >= 0.5 {
+                            Some((sum_dl as f64 / elapsed_secs) as u64)
                         } else {
-                            format!("Downloading {desc}")
+                            None
                         };
+                        let status = format_download_status(&desc, sum_dl, sum_tot, speed_bps);
                         let _ = self.evt_tx.send(AppEvent::TransactionProgress {
                             fraction: last_fraction,
                             status,
@@ -846,9 +874,7 @@ impl BackendWorker {
                         let total = args.total_to_download.max(0);
                         let downloaded = args.downloaded.max(0);
                         dl_sizes.insert(args.download_id.clone(), (downloaded, total));
-                        let (sum_dl, sum_tot): (i64, i64) = dl_sizes
-                            .values()
-                            .fold((0, 0), |(d, t), (a, b)| (d.saturating_add(*a), t.saturating_add(*b)));
+                        let (sum_dl, sum_tot) = sum_download_sizes(&dl_sizes);
                         let ratio = if sum_tot > 0 {
                             (sum_dl as f64 / sum_tot as f64).clamp(0.0, 1.0)
                         } else {
@@ -886,11 +912,7 @@ impl BackendWorker {
                     if let Ok(args) = sig.args()
                         && args.session_object_path.as_str() == path.as_str()
                     {
-                        if let Some((_dl, tot)) = dl_sizes.get_mut(&args.download_id)
-                            && *tot > 0
-                        {
-                            *_dl = *tot;
-                        }
+                        apply_download_end(&mut dl_sizes, &args.download_id, args.transfer_status);
                         dl_names.remove(&args.download_id);
                         if args.transfer_status == 2 {
                             let msg = if args.message.is_empty() {
@@ -1044,7 +1066,10 @@ impl BackendWorker {
                             let mut key_opts: HashMap<&str, Value<'_>> = HashMap::new();
                             key_opts.insert("interactive", Value::from(true));
                             if let Err(err) = repo.confirm_key_with_options(&key_id, confirmed, key_opts).await {
-                                let _ = self.evt_tx.send(AppEvent::Error(format!("Failed to confirm GPG key: {err}"))).await;
+                                let msg = format!("Failed to confirm GPG key: {err}");
+                                warn!("{msg}");
+                                runtime_errors.push(msg.clone());
+                                let _ = self.evt_tx.send(AppEvent::Toast(msg)).await;
                             }
                         }
                         AppCommand::Search { .. }
@@ -1148,15 +1173,25 @@ impl BackendWorker {
             Err(err) => {
                 let anyhow_err = anyhow!("{err}");
                 if is_session_error(&anyhow_err) {
+                    self.conn = None;
                     self.session_path = None;
+                    self.search_catalog = None;
                     return Err(anyhow_err);
                 }
+                self.search_catalog = None;
                 let _ = self.reset_session().await;
+                let message = format!("Transaction failed: {err}");
+                let details = if runtime_errors.is_empty() {
+                    message.clone()
+                } else {
+                    format!("{message}\n{}", runtime_errors.join("\n"))
+                };
                 let _ = self
                     .evt_tx
                     .send(AppEvent::TransactionFinished {
                         rpm_applied: false,
-                        message: format!("Transaction failed: {err}"),
+                        message,
+                        error_details: Some(details),
                     })
                     .await;
                 return Ok(());
@@ -1164,14 +1199,19 @@ impl BackendWorker {
         };
 
         // Reopen session so system repo reflects newly installed/removed packages.
+        self.search_catalog = None;
         let _ = self.reset_session().await;
 
-        let message = if success && runtime_errors.is_empty() {
-            "Transaction completed successfully".into()
+        let (message, error_details) = if success && runtime_errors.is_empty() {
+            ("Transaction completed successfully".into(), None)
         } else if !runtime_errors.is_empty() {
-            format!("Transaction finished with warnings: {}", runtime_errors[0])
+            (
+                format!("Transaction finished with warnings: {}", runtime_errors[0]),
+                Some(runtime_errors.join("\n")),
+            )
         } else {
-            "Transaction completed with errors".into()
+            let msg = "Transaction completed with errors".to_string();
+            (msg.clone(), Some(msg))
         };
 
         let _ = self
@@ -1179,11 +1219,63 @@ impl BackendWorker {
             .send(AppEvent::TransactionFinished {
                 rpm_applied: success,
                 message,
+                error_details,
             })
             .await;
 
         Ok(())
     }
+}
+
+fn sum_download_sizes(dl_sizes: &HashMap<String, (i64, i64)>) -> (i64, i64) {
+    dl_sizes
+        .values()
+        .fold((0, 0), |(d, t), (a, b)| (d.saturating_add(*a), t.saturating_add(*b)))
+}
+
+fn apply_download_end(
+    dl_sizes: &mut HashMap<String, (i64, i64)>,
+    download_id: &str,
+    transfer_status: u32,
+) {
+    if transfer_status != 2
+        && let Some((dl, tot)) = dl_sizes.get_mut(download_id)
+        && *tot > 0
+    {
+        *dl = *tot;
+    }
+}
+
+fn deduplicate_packages(pkgs: Vec<Package>) -> Vec<Package> {
+    let mut by_key: HashMap<(String, String), Package> = HashMap::new();
+    for pkg in pkgs {
+        let key = (pkg.name.clone(), pkg.arch.clone());
+        match by_key.get(&key) {
+            Some(existing) if existing.is_installed && !pkg.is_installed => {}
+            _ => {
+                by_key.insert(key, pkg);
+            }
+        }
+    }
+    by_key.into_values().collect()
+}
+
+fn filter_and_rank_search(pkgs: &[Package], query: &str, include_low_level: bool) -> Vec<Package> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut results: Vec<Package> = pkgs
+        .iter()
+        .filter(|p| {
+            matches_search_query(p, trimmed)
+                && should_include_in_search(p, trimmed, include_low_level)
+        })
+        .cloned()
+        .collect();
+    results.sort_by_key(|p| search_rank(p, trimmed));
+    results.truncate(SEARCH_RESULT_LIMIT);
+    results
 }
 
 fn enqueue_coalesced(deferred: &mut VecDeque<AppCommand>, cmd: AppCommand) {
@@ -1356,8 +1448,9 @@ fn format_download_status(label: &str, sum_dl: i64, sum_tot: i64, speed_bps: Opt
 #[cfg(test)]
 mod tests {
     use super::{
-        enqueue_coalesced, format_download_status, is_session_error, merge_package_details,
-        parse_transaction_item,
+        apply_download_end, deduplicate_packages, enqueue_coalesced, filter_and_rank_search,
+        format_download_status, is_session_error, merge_package_details, parse_transaction_item,
+        sum_download_sizes,
     };
     use crate::model::{AppCommand, Package};
     use anyhow::anyhow;
@@ -1510,5 +1603,75 @@ mod tests {
             format_download_status("wine", 0, 0, None),
             "Downloading wine"
         );
+    }
+
+    #[test]
+    fn download_totals_preserve_progress_and_do_not_complete_failed_items() {
+        let mut sizes = HashMap::new();
+        sizes.insert("pkg-a".to_string(), (500, 1000));
+        sizes.insert("pkg-b".to_string(), (0, 1000));
+        assert_eq!(sum_download_sizes(&sizes), (500, 2000));
+
+        // Failed download (transfer_status == 2) must not jump to 100%.
+        apply_download_end(&mut sizes, "pkg-b", 2);
+        assert_eq!(sizes.get("pkg-b"), Some(&(0, 1000)));
+        assert_eq!(sum_download_sizes(&sizes), (500, 2000));
+
+        // Completed download (transfer_status == 0) fills to total.
+        apply_download_end(&mut sizes, "pkg-a", 0);
+        assert_eq!(sizes.get("pkg-a"), Some(&(1000, 1000)));
+        assert_eq!(sum_download_sizes(&sizes), (1000, 2000));
+    }
+
+    #[test]
+    fn deduplicates_and_filters_search_catalog_by_summary_and_tokens() {
+        let make_pkg = |name: &str, arch: &str, summary: &str, installed: bool| Package {
+            name: name.into(),
+            epoch: String::new(),
+            version: "1.0.0".into(),
+            release: "1.fc44".into(),
+            arch: arch.into(),
+            evr: "1.0.0-1.fc44".into(),
+            nevra: format!("{name}-1.0.0-1.fc44.{arch}"),
+            full_nevra: format!("{name}-0:1.0.0-1.fc44.{arch}"),
+            repo_id: if installed { "@System" } else { "fedora" }.into(),
+            from_repo_id: String::new(),
+            is_installed: installed,
+            install_size: 1024,
+            download_size: 512,
+            summary: summary.into(),
+            description: String::new(),
+            url: String::new(),
+            license: "MIT".into(),
+            reason: if installed { "user" } else { "" }.into(),
+            vendor: String::new(),
+            group: String::new(),
+            requires: vec![],
+            provides: vec![],
+            files: vec![],
+        };
+
+        let deduped = deduplicate_packages(vec![
+            make_pkg("firefox", "x86_64", "Fast Web Browser", false),
+            make_pkg("firefox", "x86_64", "Fast Web Browser", true),
+            make_pkg("gtk4-devel", "x86_64", "Development files for web apps", false),
+            make_pkg("gnome-terminal", "x86_64", "Terminal emulator for GNOME", false),
+        ]);
+        assert_eq!(deduped.len(), 3);
+        let ff = deduped.iter().find(|p| p.name == "firefox").unwrap();
+        assert!(ff.is_installed);
+
+        let browser_hits = filter_and_rank_search(&deduped, "web browser", false);
+        assert_eq!(browser_hits.len(), 1);
+        assert_eq!(browser_hits[0].name, "firefox");
+
+        let term_hits = filter_and_rank_search(&deduped, "gnome terminal", false);
+        assert_eq!(term_hits.len(), 1);
+        assert_eq!(term_hits[0].name, "gnome-terminal");
+
+        let low_level_hidden = filter_and_rank_search(&deduped, "web", false);
+        assert_eq!(low_level_hidden.len(), 1);
+        let low_level_shown = filter_and_rank_search(&deduped, "web", true);
+        assert_eq!(low_level_shown.len(), 2);
     }
 }

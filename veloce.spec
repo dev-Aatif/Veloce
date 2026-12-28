@@ -1,5 +1,5 @@
 Name:           veloce
-Version:        0.1.7
+Version:        0.1.8
 Release:        1%{?dist}
 Summary:        Fast, GNOME-native DNF5 package manager for Fedora
 
@@ -69,6 +69,16 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/io.github.veloce
 %{_datadir}/icons/hicolor/scalable/apps/io.github.veloce.App.svg
 
 %changelog
+* Mon Dec 28 2026 Veloce Contributors <Aatiff.P@proton.me> - 0.1.8-1
+- Queue multiple repository GPG key import prompts sequentially instead of overwriting active dialogs
+- Guard active transactions against unrelated errors and surface copyable error/warning details on transaction completion
+- Fix download progress flashing backwards on new files and counting failed downloads as 100%
+- Reset dead D-Bus connections on session recovery and preserve Repos scroll position on unrelated errors
+- Lock queue popover mid-transaction, keep Queue Mode tooltip accurate, and roll back optimistic UI flags on saturated command sends
+- Add cached summary and multi-word package search matching
+- Restrict package Homepage link buttons to http/https URLs and avoid shadowing RPM icons in debug-only paths
+- Show non-fatal DNF5 solver warnings in transaction previews and style removal-only confirmations as destructive
+
 * Fri Dec 25 2026 Veloce Contributors <Aatiff.P@proton.me> - 0.1.7-1
 - Default Updates tab to main packages only with a Main packages toggle and Preferences option
 - Add keyboard-first package list navigation and bulk Queue Visible controls (Space/x, Shift+Up/Down, j/k, Ctrl+Shift+Q/A, Ctrl+Enter, Alt+1..4, Escape)

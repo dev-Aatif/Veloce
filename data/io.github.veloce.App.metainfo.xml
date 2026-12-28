@@ -70,6 +70,19 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.1.8" date="2026-12-28">
+      <description>
+        <p>Transaction reliability, error diagnostics, search matching, and security hardening.</p>
+        <ul>
+          <li>Queue multiple repository GPG key prompts sequentially so multi-repo transactions never hang waiting for a dropped confirmation.</li>
+          <li>Keep active transactions locked during unrelated errors and offer copyable details for failed or warning transaction results.</li>
+          <li>Fix download progress flashing backwards on new files and prevent failed downloads from counting as 100%.</li>
+          <li>Reset stale D-Bus connections during session recovery and avoid rebuilding the Repos list on unrelated errors.</li>
+          <li>Support summary and multi-word queries in package search using a cached package catalog.</li>
+          <li>Restrict clickable Homepage links to http/https URLs, show non-fatal solver warnings, and mark removal-only confirmations as destructive.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.7" date="2026-12-25">
       <description>
         <p>Main-packages default for Updates, keyboard-first queue selection, and download progress polish.</p>

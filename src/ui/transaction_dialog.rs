@@ -58,6 +58,19 @@ pub fn show_transaction_preview_dialog(
             }
         }
     } else {
+        for prob in &preview.problems {
+            let row = adw::ActionRow::builder()
+                .title(gtk::glib::markup_escape_text(prob))
+                .build();
+            row.add_css_class("warning");
+            let icon = gtk::Image::builder()
+                .icon_name("dialog-warning-symbolic")
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .build();
+            row.add_prefix(&icon);
+            list.append(&row);
+        }
+
         // Show actual removals first so destructive changes are never hidden below the fold;
         // place superseded "Replaced" old versions at the end with neutral styling.
         let mut items: Vec<_> = preview.items.iter().collect();
@@ -118,10 +131,15 @@ pub fn show_transaction_preview_dialog(
         .propagate_natural_height(true)
         .child(&list)
         .build();
-    if preview.has_errors && !preview.problems.is_empty() {
+    if !preview.problems.is_empty() {
         let details = preview.problems.join("\n");
+        let copy_label = if preview.has_errors {
+            "Copy Conflict Details"
+        } else {
+            "Copy Warnings"
+        };
         let copy_btn = gtk::Button::builder()
-            .label("Copy Conflict Details")
+            .label(copy_label)
             .css_classes(["flat"])
             .halign(gtk::Align::End)
             .build();
@@ -146,9 +164,19 @@ pub fn show_transaction_preview_dialog(
         dialog.set_response_appearance("retry_erasing", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
     } else if !preview.has_errors && !preview.items.is_empty() {
+        let removal_only = preview.items.iter().any(|i| i.action == "Remove")
+            && preview
+                .items
+                .iter()
+                .all(|i| i.action == "Remove" || i.action == "Replaced");
         dialog.add_response("apply", "Apply");
-        dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some("apply"));
+        if removal_only {
+            dialog.set_response_appearance("apply", adw::ResponseAppearance::Destructive);
+            dialog.set_default_response(Some("cancel"));
+        } else {
+            dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+            dialog.set_default_response(Some("apply"));
+        }
     } else {
         dialog.set_default_response(Some("cancel"));
     }

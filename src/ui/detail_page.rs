@@ -216,18 +216,22 @@ impl DetailPageHandle {
             meta_group.add(&info_row("Install Reason", &pkg.reason));
         }
         if !pkg.url.is_empty() {
-            let url_row = adw::ActionRow::builder().title("Homepage").build();
-            let link = gtk::LinkButton::builder()
-                .label(&pkg.url)
-                .uri(&pkg.url)
-                .valign(gtk::Align::Center)
-                .build();
-            if let Some(lbl) = link.child().and_downcast::<gtk::Label>() {
-                lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                lbl.set_max_width_chars(36);
+            if crate::model::is_safe_http_url(&pkg.url) {
+                let url_row = adw::ActionRow::builder().title("Homepage").build();
+                let link = gtk::LinkButton::builder()
+                    .label(&pkg.url)
+                    .uri(&pkg.url)
+                    .valign(gtk::Align::Center)
+                    .build();
+                if let Some(lbl) = link.child().and_downcast::<gtk::Label>() {
+                    lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    lbl.set_max_width_chars(36);
+                }
+                url_row.add_suffix(&link);
+                meta_group.add(&url_row);
+            } else {
+                meta_group.add(&info_row("Homepage", &pkg.url));
             }
-            url_row.add_suffix(&link);
-            meta_group.add(&url_row);
         }
         self.body_box.append(&meta_group);
 

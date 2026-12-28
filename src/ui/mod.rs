@@ -15,12 +15,19 @@ use package_row::{
     PackageRowEntry, PackageRowObject, create_package_list_view, focus_package_list_view,
 };
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 use transaction_dialog::TransactionDialogAction;
 
 type RefreshCallback = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
+struct KeyImportPrompt {
+    key_id: String,
+    user_ids: Vec<String>,
+    fingerprint: String,
+    url: String,
+}
 
 #[derive(Default)]
 struct UiState {
@@ -36,6 +43,7 @@ struct UiState {
     prepare_in_progress: bool,
     last_prepared_from_queue: bool,
     repos_loaded_once: bool,
+    repo_toggle_in_flight: bool,
     compact_rows: bool,
     updates_loaded: bool,
     installed_loaded: bool,
@@ -56,6 +64,7 @@ struct UiState {
     active_detail_loading: bool,
     active_detail_handle: Option<DetailPageHandle>,
     active_key_dialog: Option<adw::AlertDialog>,
+    pending_key_prompts: VecDeque<KeyImportPrompt>,
 }
 
 impl UiState {
@@ -439,9 +448,14 @@ pub fn build_window(
 
     let send_cmd = {
         let cmd_tx = cmd_tx.clone();
-        move |cmd: AppCommand| {
+        let toast_overlay = toast_overlay.clone();
+        move |cmd: AppCommand| -> bool {
             if let Err(err) = cmd_tx.try_send(cmd) {
                 tracing::warn!(?err, "backend command channel saturated");
+                show_toast(&toast_overlay, "Backend is busy; please try again");
+                false
+            } else {
+                true
             }
         }
     };
@@ -461,6 +475,9 @@ pub fn build_window(
         let queue_visible_btn = queue_visible_btn.clone();
         let queue_clear_btn = queue_clear_btn.clone();
         let queue_apply_btn = queue_apply_btn.clone();
+        let queue_summary_btn = queue_summary_btn.clone();
+        let queue_popover = queue_popover.clone();
+        let queue_popover_list = queue_popover_list.clone();
         let progress_cancel_btn = progress_cancel_btn.clone();
         let repos_list = repos_list.clone();
         let copr_entry = copr_entry.clone();
@@ -472,6 +489,11 @@ pub fn build_window(
             queue_visible_btn.set_sensitive(!busy);
             queue_clear_btn.set_sensitive(!busy);
             queue_apply_btn.set_sensitive(!busy);
+            queue_summary_btn.set_sensitive(!busy);
+            queue_popover_list.set_sensitive(!busy);
+            if busy {
+                queue_popover.popdown();
+            }
             repos_list.set_sensitive(!busy);
             copr_entry.set_sensitive(!busy);
             if st.transaction_in_progress && !st.transaction_uncancellable {
@@ -531,6 +553,9 @@ pub fn build_window(
                 let r_slot = refresh_slot.clone();
                 let row_ref = row.clone();
                 rm_btn.connect_clicked(move |_| {
+                    if !st_rm.borrow().actions_enabled() {
+                        return;
+                    }
                     st_rm.borrow_mut().queue.remove(&name, &arch);
                     pop_list.remove(&row_ref);
                     let (qm, rem, rem_empty) = {
@@ -541,8 +566,13 @@ pub fn build_window(
                     if rem_empty {
                         pop.popdown();
                         toggle.set_tooltip_text(Some(
-                            "Queue Mode: batch multiple installs and removals",
+                            "Queue Mode (Ctrl+Shift+Q): batch multiple installs, updates, and removals",
                         ));
+                    } else {
+                        toggle.set_tooltip_text(Some(&format!(
+                            "Queue Mode ({} staged)",
+                            pluralize(rem, "change", "changes")
+                        )));
                     }
                     rev.set_reveal_child(qm && !rem_empty);
                     if let Some(cb) = r_slot.borrow().as_ref() {
@@ -603,12 +633,18 @@ pub fn build_window(
                 if let Some(cb) = refresh_slot.borrow().as_ref() {
                     cb();
                 }
-                send_cmd(AppCommand::PrepareTransaction {
+                if !send_cmd(AppCommand::PrepareTransaction {
                     install,
                     remove,
                     upgrade,
                     allow_erasing,
-                });
+                }) {
+                    state.borrow_mut().prepare_in_progress = false;
+                    sync_controls();
+                    if let Some(cb) = refresh_slot.borrow().as_ref() {
+                        cb();
+                    }
+                }
             }
         })
     };
@@ -643,12 +679,19 @@ pub fn build_window(
             let handle = DetailPageHandle::build(&initial_pkg, &view, &handle_pkg_action);
             state.borrow_mut().active_detail_handle = Some(handle.clone());
             nav_view.push(&handle.page);
-            send_cmd(AppCommand::FetchPackageDetails {
+            if !send_cmd(AppCommand::FetchPackageDetails {
                 name: pkg.name,
                 arch: pkg.arch,
                 updates_only,
                 prefer_installed: initial_pkg.is_installed,
-            });
+            }) {
+                let mut st = state.borrow_mut();
+                st.active_detail_loading = false;
+                if let Some(base) = st.active_detail_base.clone() {
+                    let v = detail_view_state(&st, &base, false);
+                    handle.update(&base, &v, &handle_pkg_action);
+                }
+            }
         })
     };
 
@@ -1195,10 +1238,13 @@ pub fn build_window(
             if query.trim().len() >= 2 {
                 state.borrow_mut().search_pending = true;
                 sync_search();
-                send_cmd(AppCommand::Search {
+                if !send_cmd(AppCommand::Search {
                     query,
                     include_low_level: sw.is_active(),
-                });
+                }) {
+                    state.borrow_mut().search_pending = false;
+                    sync_search();
+                }
             }
         });
     }
@@ -1300,12 +1346,16 @@ pub fn build_window(
                 };
                 sync_controls();
                 refresh_lists();
-                send_cmd(AppCommand::PrepareTransaction {
+                if !send_cmd(AppCommand::PrepareTransaction {
                     install: vec![],
                     remove: vec![],
                     upgrade: specs,
                     allow_erasing,
-                });
+                }) {
+                    state.borrow_mut().prepare_in_progress = false;
+                    sync_controls();
+                    refresh_lists();
+                }
             }
         });
     }
@@ -1416,12 +1466,18 @@ pub fn build_window(
                 };
                 sync_controls();
                 refresh_lists();
-                send_cmd(AppCommand::PrepareTransaction {
+                if !send_cmd(AppCommand::PrepareTransaction {
                     install,
                     remove,
                     upgrade,
                     allow_erasing,
-                });
+                }) {
+                    state.borrow_mut().prepare_in_progress = false;
+                    sync_controls();
+                    if let Some(cb) = refresh_slot.borrow().as_ref() {
+                        cb();
+                    }
+                }
             }
         });
     }
@@ -1704,6 +1760,8 @@ pub fn build_window(
                             st.transaction_in_progress = false;
                             st.transaction_uncancellable = false;
                             st.prepare_in_progress = false;
+                            st.repo_toggle_in_flight = false;
+                            st.pending_key_prompts.clear();
                             if let Some(dialog) = st.active_key_dialog.take() {
                                 dialog.close();
                             }
@@ -1836,6 +1894,7 @@ pub fn build_window(
                             let mut st = state.borrow_mut();
                             let prev = st.repos_loaded_once;
                             st.repos_loaded_once = true;
+                            st.repo_toggle_in_flight = false;
                             st.repos = repos.clone();
                             prev
                         };
@@ -1919,56 +1978,26 @@ pub fn build_window(
                         url,
                     } => {
                         if let Some(win) = window_weak.upgrade() {
-                            let owner = if user_ids.is_empty() {
-                                "Unknown signer".to_string()
-                            } else {
-                                user_ids.join(", ")
-                            };
-                            let body = format!("Signer: {owner}\nSource: {url}");
-                            let fingerprint_label = gtk::Label::builder()
-                                .label(format!(
-                                    "Fingerprint\n{}",
-                                    format_fingerprint(&fingerprint)
-                                ))
-                                .css_classes(["monospace"])
-                                .selectable(true)
-                                .wrap(true)
-                                .xalign(0.0)
-                                .build();
-                            let dialog = adw::AlertDialog::builder()
-                                .heading("Import Repository GPG Key?")
-                                .body(body)
-                                .extra_child(&fingerprint_label)
-                                .build();
-                            dialog.add_response("reject", "Reject");
-                            dialog.add_response("import", "Trust & Import");
-                            dialog.set_default_response(Some("reject"));
-                            dialog.set_close_response("reject");
-                            state.borrow_mut().active_key_dialog = Some(dialog.clone());
-                            let send = send_cmd.clone();
-                            let st_dlg = state.clone();
-                            dialog.connect_response(None, move |_, resp| {
-                                // Only confirm if the dialog was still active (not closed programmatically).
-                                if st_dlg.borrow_mut().active_key_dialog.take().is_none() {
-                                    return;
-                                }
-                                send(AppCommand::ConfirmRepoKey {
-                                    key_id: key_id.clone(),
-                                    confirmed: resp == "import",
-                                });
+                            state.borrow_mut().pending_key_prompts.push_back(KeyImportPrompt {
+                                key_id,
+                                user_ids,
+                                fingerprint,
+                                url,
                             });
-                            dialog.present(Some(&win));
+                            present_next_key_dialog(&win, &state, &send_cmd);
                         }
                     }
                     AppEvent::TransactionFinished {
                         rpm_applied,
                         message,
+                        error_details,
                     } => {
                         let (include_low_level, active_detail, active_arch) = {
                             let mut st = state.borrow_mut();
                             st.transaction_in_progress = false;
                             st.transaction_uncancellable = false;
                             st.prepare_in_progress = false;
+                            st.pending_key_prompts.clear();
                             if let Some(dialog) = st.active_key_dialog.take() {
                                 dialog.close();
                             }
@@ -1984,7 +2013,15 @@ pub fn build_window(
                         };
                         sync_controls();
                         progress_revealer.set_reveal_child(false);
-                        show_toast(&toast_overlay, &message);
+                        if let Some(details) = error_details {
+                            if !rpm_applied {
+                                show_error(&toast_overlay, &details);
+                            } else {
+                                show_warning_toast(&toast_overlay, &message, &details);
+                            }
+                        } else {
+                            show_toast(&toast_overlay, &message);
+                        }
                         sync_queue_banner();
                         refresh_lists();
 
@@ -2021,18 +2058,25 @@ pub fn build_window(
                         show_toast(&toast_overlay, &msg);
                     }
                     AppEvent::Error(err) => {
-                        let repos_snapshot = {
+                        let (tx_active, rebuild_repos) = {
                             let mut st = state.borrow_mut();
-                            st.transaction_in_progress = false;
-                            st.transaction_uncancellable = false;
                             st.prepare_in_progress = false;
                             st.search_pending = false;
                             st.active_detail_loading = false;
-                            st.repos.clone()
+                            let rebuild = if std::mem::take(&mut st.repo_toggle_in_flight) {
+                                Some(st.repos.clone())
+                            } else {
+                                None
+                            };
+                            (st.transaction_in_progress, rebuild)
                         };
-                        populate_repos_list(&repos_list, &repos_snapshot, &state, &send_cmd);
+                        if let Some(repos_snapshot) = rebuild_repos {
+                            populate_repos_list(&repos_list, &repos_snapshot, &state, &send_cmd);
+                        }
                         sync_controls();
-                        progress_revealer.set_reveal_child(false);
+                        if !tx_active {
+                            progress_revealer.set_reveal_child(false);
+                        }
                         show_error(&toast_overlay, &err);
                         refresh_lists();
                     }
@@ -2113,7 +2157,7 @@ fn show_preferences_dialog(
     parent: &adw::ApplicationWindow,
     state: &Rc<RefCell<UiState>>,
     controls: &PreferencesControls<'_>,
-    send_cmd: &(impl Fn(AppCommand) + Clone + 'static),
+    send_cmd: &(impl Fn(AppCommand) -> bool + Clone + 'static),
     toast_overlay: &adw::ToastOverlay,
 ) {
     let user_only_switch = controls.user_only_switch;
@@ -2350,11 +2394,19 @@ const APP_ICON_SVG: &[u8] =
 
 fn register_app_icon(window: &adw::ApplicationWindow) {
     let theme = gtk::IconTheme::for_display(&WidgetExt::display(window));
-    let manifest_icons = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/data/icons"));
-    if manifest_icons.is_dir() {
-        theme.add_search_path(manifest_icons);
+    #[cfg(debug_assertions)]
+    {
+        let manifest_icons =
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/data/icons"));
+        if manifest_icons.is_dir() {
+            theme.add_search_path(manifest_icons);
+        }
+    }
+    if theme.has_icon("io.github.veloce.App") {
+        return;
     }
     if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
     {
@@ -2374,6 +2426,84 @@ fn register_app_icon(window: &adw::ApplicationWindow) {
         }
         theme.add_search_path(&user_icons);
     }
+}
+
+fn present_next_key_dialog(
+    window: &adw::ApplicationWindow,
+    state: &Rc<RefCell<UiState>>,
+    send_cmd: &(impl Fn(AppCommand) -> bool + Clone + 'static),
+) {
+    let prompt = {
+        let mut st = state.borrow_mut();
+        if st.active_key_dialog.is_some() {
+            return;
+        }
+        match st.pending_key_prompts.pop_front() {
+            Some(p) => p,
+            None => return,
+        }
+    };
+
+    let owner = if prompt.user_ids.is_empty() {
+        "Unknown signer".to_string()
+    } else {
+        prompt.user_ids.join(", ")
+    };
+    let body = format!("Signer: {owner}\nSource: {}", prompt.url);
+    let fingerprint_label = gtk::Label::builder()
+        .label(format!(
+            "Fingerprint\n{}",
+            format_fingerprint(&prompt.fingerprint)
+        ))
+        .css_classes(["monospace"])
+        .selectable(true)
+        .wrap(true)
+        .xalign(0.0)
+        .build();
+    let dialog = adw::AlertDialog::builder()
+        .heading("Import Repository GPG Key?")
+        .body(body)
+        .extra_child(&fingerprint_label)
+        .build();
+    dialog.add_response("reject", "Reject");
+    dialog.add_response("import", "Trust & Import");
+    dialog.set_default_response(Some("reject"));
+    dialog.set_close_response("reject");
+    state.borrow_mut().active_key_dialog = Some(dialog.clone());
+
+    let send = send_cmd.clone();
+    let st_dlg = state.clone();
+    let win_weak = window.downgrade();
+    let key_id = prompt.key_id;
+    dialog.connect_response(None, move |_, resp| {
+        // Only confirm if the dialog was still active (not closed programmatically).
+        if st_dlg.borrow_mut().active_key_dialog.take().is_none() {
+            return;
+        }
+        send(AppCommand::ConfirmRepoKey {
+            key_id: key_id.clone(),
+            confirmed: resp == "import",
+        });
+        if let Some(win) = win_weak.upgrade() {
+            present_next_key_dialog(&win, &st_dlg, &send);
+        }
+    });
+    dialog.present(Some(window));
+}
+
+fn show_warning_toast(overlay: &adw::ToastOverlay, message: &str, details: &str) {
+    let toast = adw::Toast::new(message);
+    toast.set_use_markup(false);
+    toast.set_timeout(10);
+    toast.set_button_label(Some("Details"));
+    let overlay_weak = overlay.downgrade();
+    let details = details.to_string();
+    toast.connect_button_clicked(move |_| {
+        if let Some(overlay) = overlay_weak.upgrade() {
+            show_error_details(&overlay, &details);
+        }
+    });
+    overlay.add_toast(toast);
 }
 
 fn show_toast(overlay: &adw::ToastOverlay, message: &str) {
@@ -2502,7 +2632,7 @@ fn populate_repos_list(
     list: &gtk::ListBox,
     repos: &[RepoInfo],
     state: &Rc<RefCell<UiState>>,
-    send_cmd: &(impl Fn(AppCommand) + Clone + 'static),
+    send_cmd: &(impl Fn(AppCommand) -> bool + Clone + 'static),
 ) {
     clear_listbox(list);
     for repo in repos {
@@ -2520,10 +2650,14 @@ fn populate_repos_list(
                 return;
             }
             sw.set_sensitive(false);
-            send(AppCommand::ToggleRepo {
+            st_sw.borrow_mut().repo_toggle_in_flight = true;
+            if !send(AppCommand::ToggleRepo {
                 repo_id: repo_id.clone(),
                 enable: sw.is_active(),
-            });
+            }) {
+                st_sw.borrow_mut().repo_toggle_in_flight = false;
+                sw.set_sensitive(true);
+            }
         });
 
         if repo.is_copr
